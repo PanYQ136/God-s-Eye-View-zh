@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### 中文增强版 (God-s-Eye-View-zh, maintained by PanYQ136)
+
+Enhancements on top of upstream [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view):
+
+- New visual styles: amber / cinema / ghost / predator / xray, with a z-index design-token ladder (layer tokens, equivalent aliases, theme-neutral hairline token) and a `!important` classification baseline.
+- amvlab airliner models integrated for richer 3D presentation.
+- Mainland-China network adaptation: server-side proxy layer for upstream data sources; adsb.fi regional flight fallback with fast-fail; skip futile OpenSky retries on Vercel.
+- Phase 7 visual-effects engineering: edge-lens chromatic aberration (per-pixel peak JND criteria, anti-contamination sampling, 21/21 visual acceptance PASS) and photoreal-switch black-frame fixes — see `PROGRESS.md` for measurements and rationale.
+- Performance: immutable long-cache headers for `/assets/*`; QA probe pages stripped from production builds.
+- Chinese UI strings and localized documentation.
+
+Upstream changes are recorded in the versioned sections below.
+
 ## [0.3.0] — 2026-10-27 — Street Level, On Your Phone, in Your Language
 
 - Show a Street Level view facing 359.5° or more as 0°. The viewer caption

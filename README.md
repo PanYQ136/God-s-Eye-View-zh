@@ -1,8 +1,10 @@
 <div align="center">
 
-# 🌐 God's Eye View
+# 🌐 God's Eye View · 上帝之眼 Pro（中文增强版）
 
-[![CI](https://github.com/bilawalsidhu/gods-eye-view/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bilawalsidhu/gods-eye-view/actions/workflows/ci.yml) [![Reached #1 on GitHub Trending](https://img.shields.io/badge/%231_GitHub_Trending-thank_you!-F0A63C?style=flat-square&logo=github)](https://x.com/bilawalsidhu/status/2093798887815348521)
+[![CI](https://github.com/PanYQ136/God-s-Eye-View-zh/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PanYQ136/God-s-Eye-View-zh/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Upstream: #1 GitHub Trending](https://img.shields.io/badge/upstream-%231_GitHub_Trending-F0A63C?style=flat-square&logo=github)](https://github.com/bilawalsidhu/gods-eye-view)
+
+**中文增强版（Chinese Enhanced Edition）**，由 [PanYQ136](https://github.com/PanYQ136) 维护，基于 [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)（MIT 许可）。新增 amber / cinema / ghost / predator / xray 显示风格、amvlab 客机模型、国内网络代理层与中文界面，详见[中文增强版说明](#-中文增强版说明)。上游项目曾登顶 GitHub Trending 第一，原始文档保留于下文并注明出处。
 
 ### A spy-satellite simulator in your browser — then you realize the sources are public and the data is real.
 
@@ -35,6 +37,23 @@ _“pretty cool”_ — [Brendan Eich](https://x.com/BrendanEich/status/20945920
 **[Quick Start](#-quick-start) · [First Five Minutes](#-the-first-five-minutes) · [Talk to It](#-talk-to-it) · [What's Live](#-whats-on-the-globe) · [Under the Hood](#-under-the-hood) · [Keys & Costs](#-api-keys) · [Contributing](CONTRIBUTING.md)**
 
 </div>
+
+---
+
+## 🇨🇳 中文增强版说明
+
+本仓库是 [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view) 的中文增强衍生版（MIT 许可，原作者 Bilawal Sidhu 与 Sameh Khamis），由 PanYQ136 维护。增强内容包括：
+
+- **新增显示风格**：amber / cinema / ghost / predator / xray 五套视觉风格与配套的 z-index 设计令牌体系（分层令牌、等价别名、主题中性发丝线令牌等一系列重构）。
+- **amvlab 客机模型**：接入 amvlab 客机模型，丰富三维呈现。
+- **国内网络适配**：服务端代理层解决国内网络访问上游数据源的问题；航班数据增加 adsb.fi 区域回退与快速失败，Vercel 部署下跳过无意义的 OpenSky 重试。
+- **视觉效果工程（Phase 7）**：边缘色散透镜（逐像素峰值判据、JND 阈值、抗污染采样，验收 21/21 PASS）、photoreal 切换黑帧修复等，过程与数据记录在 `PROGRESS.md`。
+- **性能与构建**：`/assets/*` immutable 长缓存、构建时剥离 QA 探针页面等。
+- **中文界面与文档**：界面文案与本地文档中文化，保留上游英文文档并注明出处。
+
+克隆本仓库：`git clone https://github.com/PanYQ136/God-s-Eye-View-zh.git`。上游原始仓库：[bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)（其 #1 GitHub Trending、Product Hunt 等荣誉属于上游项目）。
+
+> **This is a Chinese enhanced edition** of [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view) (MIT), maintained by [PanYQ136](https://github.com/PanYQ136). Additions: amber/cinema/ghost/predator/xray visual styles with a z-index design-token system, amvlab airliner models, a server-side proxy layer for mainland-China network access, adsb.fi regional flight fallback, Phase 7 edge-lens visual-effects engineering (see `PROGRESS.md`), and Chinese UI/docs. Upstream honors (#1 GitHub Trending, Product Hunt) belong to the upstream project. The upstream README follows below.
 
 ---
 
@@ -134,7 +153,7 @@ later on 26) includes the October 21, 2026 security fixes, among them
 CVE-2026-111497. The setup doctor warns about Node 25, which is end-of-life.
 
 ```bash
-git clone https://github.com/bilawalsidhu/gods-eye-view.git
+git clone https://github.com/PanYQ136/God-s-Eye-View-zh.git
 cd gods-eye-view
 npm ci
 npm run doctor
@@ -161,7 +180,7 @@ configured keys straight from the Keychain. It starts keyless too.
 No Node install needed; the container publishes the same dev server.
 
 ```bash
-git clone https://github.com/bilawalsidhu/gods-eye-view.git
+git clone https://github.com/PanYQ136/God-s-Eye-View-zh.git
 cd gods-eye-view
 docker compose up
 ```
@@ -203,7 +222,7 @@ On a NAS, clone onto the share you want the data on and use the share owner's id
 
 ```bash
 cd /volume1/docker
-git clone https://github.com/bilawalsidhu/gods-eye-view.git
+git clone https://github.com/PanYQ136/God-s-Eye-View-zh.git
 cd gods-eye-view
 env UID=1026 GID=100 docker compose up -d
 ```
@@ -695,7 +714,7 @@ God's Eye View runs on **public data, clear sources, and local-first execution.*
 
 **Status:** An evolving open-source client for exploration and learning — a fast, hackable foundation, not a hardened production service. Released under the **[MIT License](LICENSE)**. Bundled and live datasets carry their own terms — see **[DATA_SOURCES.md](DATA_SOURCES.md)**. Security model: **[SECURITY.md](SECURITY.md)**. Want to contribute? **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
-**Maintainers:** [Bilawal Sidhu](https://github.com/bilawalsidhu) and [Sameh Khamis](https://github.com/samehkhamis) at [Halfpixel](https://halfpixel.ai).
+**Maintainers:** Upstream — [Bilawal Sidhu](https://github.com/bilawalsidhu) and [Sameh Khamis](https://github.com/samehkhamis) at [Halfpixel](https://halfpixel.ai). This Chinese enhanced edition — [PanYQ136](https://github.com/PanYQ136).
 
 <sub>Media note: the capture GIFs on this page show Google Photorealistic 3D Tiles and live data layers, used promotionally with in-frame attribution; they aren't licensed for standalone reuse. See [media provenance and permissions](docs/media/README.md); full source terms in [DATA_SOURCES.md](DATA_SOURCES.md).</sub>
 
