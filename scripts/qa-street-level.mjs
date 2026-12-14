@@ -391,45 +391,69 @@ const findPick = (page, prefix, { box = null, step = 3 } = {}) =>
  */
 async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
   const deadline = Date.now() + timeout;
+  let diag = null;
   for (;;) {
     const hit = await page.evaluate(
       (want, line) => {
         const { scene } = window.__godsEyeView.viewer;
         const rect = scene.canvas.getBoundingClientRect();
-        const offsets = [0, 4, -4, 8, -8, 14, -14, 22, -22];
+        // The draped line sits on terrain+geoid, tens of metres from the
+        // ellipsoid: project at the globe's own height where it has one,
+        // and spiral wide enough to cover the residual offset.
+        const offsets = [0, 6, -6, 14, -14, 26, -26, 42, -42, 64, -64, 90, -90];
+        const project =
+          window.Cesium.SceneTransforms.worldToWindowCoordinates ||
+          window.Cesium.SceneTransforms.wgs84ToWindowCoordinates;
+        const seen = new Set();
+        const projections = [];
         for (const f of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
           const lat = line.south + (line.north - line.south) * f;
-          const project =
-            window.Cesium.SceneTransforms.worldToWindowCoordinates ||
-            window.Cesium.SceneTransforms.wgs84ToWindowCoordinates;
-          const at = project.call(
-            window.Cesium.SceneTransforms,
-            scene,
-            window.Cesium.Cartesian3.fromDegrees(line.lon, lat, 0),
+          const carto = window.Cesium.Cartographic.fromDegrees(line.lon, lat);
+          const heights = [scene.globe.getHeight(carto), 0].filter(
+            (h, i, all) => Number.isFinite(h) && all.indexOf(h) === i,
           );
-          if (!at) continue;
-          for (const dy of offsets)
-            for (const dx of offsets) {
-              const px = Math.round(at.x + dx);
-              const py = Math.round(at.y + dy);
-              if (px < 0 || py < 0 || px >= rect.width || py >= rect.height)
-                continue;
-              const id = scene.pick({ x: px, y: py })?.id;
-              if (typeof id === 'string' && id.startsWith(want))
-                return {
-                  x: rect.left + px,
-                  y: rect.top + py,
-                  local: { x: px, y: py },
-                  id,
-                };
-            }
+          for (const height of heights.length ? heights : [0]) {
+            const at = project.call(
+              window.Cesium.SceneTransforms,
+              scene,
+              window.Cesium.Cartesian3.fromDegrees(line.lon, lat, height),
+            );
+            if (!at) continue;
+            projections.push({
+              lat,
+              height,
+              x: Math.round(at.x),
+              y: Math.round(at.y),
+            });
+            for (const dy of offsets)
+              for (const dx of offsets) {
+                const px = Math.round(at.x + dx);
+                const py = Math.round(at.y + dy);
+                if (px < 0 || py < 0 || px >= rect.width || py >= rect.height)
+                  continue;
+                const id = scene.pick({ x: px, y: py })?.id;
+                if (typeof id === 'string') seen.add(id);
+                if (typeof id === 'string' && id.startsWith(want))
+                  return {
+                    x: rect.left + px,
+                    y: rect.top + py,
+                    local: { x: px, y: py },
+                    id,
+                  };
+              }
+          }
         }
-        return null;
+        return { diag: { projections, seen: [...seen].slice(0, 12) } };
       },
       prefix,
       PHOTO_LINE,
     );
-    if (hit || Date.now() >= deadline) return hit;
+    if (hit?.id) return hit;
+    diag = hit?.diag ?? diag;
+    if (Date.now() >= deadline)
+      throw new Error(
+        `photo line never picked; last scan ${JSON.stringify(diag)}`,
+      );
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }
