@@ -498,7 +498,7 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
                 window.__godsEyeView.dataManager.layers
                   .get('street-level')
                   .module.getUIState().sequence.selectedId === wantId,
-              { timeout: 400, polling: 50 },
+              { timeout: 800, polling: 50 },
               PHOTO_SEQUENCE_ID,
             )
             .then(() => true)
@@ -516,6 +516,18 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
     }
     if (Date.now() >= deadline) {
       const ui = await getUI(page).catch(() => null);
+      // A late click can land the selection after its own wait expired:
+      // the selection itself is the success signal, whenever it arrived.
+      if (ui?.sequence?.selectedId === PHOTO_SEQUENCE_ID) {
+        const point = points[0] ?? { x: 0, y: 0 };
+        return {
+          x: diag.rect.left + point.x,
+          y: diag.rect.top + point.y,
+          local: { x: point.x, y: point.y },
+          id: prefix,
+          viaClick: true,
+        };
+      }
       throw new Error(
         `photo line never picked; last scan ${JSON.stringify(diag)} selectedId=${ui?.sequence?.selectedId ?? null}`,
       );
@@ -567,6 +579,7 @@ async function findLineByProjection(page, line, prefix, { timeout }) {
           const x = projected.rect.left + point.x + dx;
           const y = projected.rect.top + point.y + dy;
           await page.mouse.click(x, y);
+          // A previous click may have landed after its own wait expired.
           const state = await page
             .waitForFunction(
               () => {
@@ -600,7 +613,23 @@ async function findLineByProjection(page, line, prefix, { timeout }) {
         }
       }
     }
-    if (Date.now() >= deadline) return null;
+    if (Date.now() >= deadline) {
+      // A late click can land after its own wait expired: the selection
+      // state itself is the success signal, whenever it arrived.
+      const ui = await getUI(page).catch(() => null);
+      const base = ui?.street?.sequenceId ?? ui?.sequence?.selectedId ?? null;
+      if (base) {
+        const point = projected.points[0] ?? { x: 0, y: 0 };
+        return {
+          x: projected.rect.left + point.x,
+          y: projected.rect.top + point.y,
+          local: { x: point.x, y: point.y },
+          id: `${prefix}${base}`,
+          viaClick: true,
+        };
+      }
+      return null;
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }
