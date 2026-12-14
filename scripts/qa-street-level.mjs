@@ -254,15 +254,34 @@ const getUI = (page) =>
       .module.getUIState(),
   );
 
-const statusIs = (page, text) =>
-  page.waitForFunction(
-    (want) => document.getElementById('sl-status').textContent.trim() === want,
-    // Interval polling, like uiUntil: rAF polling starves in headless CI
-    // while Cesium renders through software WebGL, so the wait never
-    // re-evaluates even after the status text has settled.
-    { timeout: 30_000, polling: 100 },
-    text,
-  );
+const statusIs = async (page, text) => {
+  try {
+    await page.waitForFunction(
+      (want) => document.getElementById('sl-status').textContent.trim() === want,
+      // Interval polling, like uiUntil: rAF polling starves in headless CI
+      // while Cesium renders through software WebGL, so the wait never
+      // re-evaluates even after the status text has settled.
+      { timeout: 30_000, polling: 100 },
+      text,
+    );
+  } catch (error) {
+    // Name what the badge actually showed: a bare timeout cannot tell a
+    // stuck LOADING from a localized label or a stale render.
+    const seen = await page
+      .evaluate(() => ({
+        text: document.getElementById('sl-status')?.textContent,
+        lang: document.documentElement.lang,
+        enabled:
+          window.__godsEyeView?.dataManager?.layers?.get('street-level')
+            ?.module?.getUIState?.()?.enabled,
+      }))
+      .catch(() => null);
+    throw new Error(
+      `statusIs: wanted ${JSON.stringify(text)}, last saw ${JSON.stringify(seen)}`,
+      { cause: error },
+    );
+  }
+};
 
 const waitForCoverage = (page) =>
   uiUntil(
