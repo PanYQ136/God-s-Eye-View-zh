@@ -30,6 +30,7 @@ import {
 import {
   answerKartaViewRequest,
   describeKartaViewCall,
+  KV_LINE,
   KV_SEQUENCE_ID,
   kartaViewPhotos,
   resetKartaViewFixture,
@@ -37,6 +38,7 @@ import {
 import {
   answerPanoramaxRequest,
   describePanoramaxCall,
+  PNX_LINE,
   PNX_PARK,
   panoramaxPictures,
   resetPanoramaxFixture,
@@ -522,6 +524,87 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
   }
 }
 
+/**
+ * Select a fixture line whose geometry is known ({lon, south, north} or
+ * {lat, west, east}) by clicking projected points on it for real and
+ * watching the selection/photo state — the pick pass stays empty for
+ * draped lines on a software GPU while the app's click path selects.
+ * Returns the click point and the pick-form id, or null at the deadline.
+ */
+async function findLineByProjection(page, line, prefix, { timeout }) {
+  const deadline = Date.now() + timeout;
+  const offsets = [0, 6, -6, 14, -14, 26, -26, 42, -42, 64, -64, 90, -90];
+  for (;;) {
+    const projected = await page.evaluate((known) => {
+      const { scene } = window.__godsEyeView.viewer;
+      const rect = scene.canvas.getBoundingClientRect();
+      const project =
+        window.Cesium.SceneTransforms.worldToWindowCoordinates ||
+        window.Cesium.SceneTransforms.wgs84ToWindowCoordinates;
+      const points = [];
+      for (const f of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
+        const lon = known.lon ?? known.west + (known.east - known.west) * f;
+        const lat = known.lat ?? known.south + (known.north - known.south) * f;
+        const carto = window.Cesium.Cartographic.fromDegrees(lon, lat);
+        const heights = [scene.globe.getHeight(carto), 0].filter(
+          (h, i, all) => Number.isFinite(h) && all.indexOf(h) === i,
+        );
+        for (const height of heights.length ? heights : [0]) {
+          const at = project.call(
+            window.Cesium.SceneTransforms,
+            scene,
+            window.Cesium.Cartesian3.fromDegrees(lon, lat, height),
+          );
+          if (at) points.push({ x: Math.round(at.x), y: Math.round(at.y) });
+        }
+      }
+      return { points, rect: { left: rect.left, top: rect.top } };
+    }, line);
+    for (const point of projected.points) {
+      for (const dy of offsets) {
+        for (const dx of offsets) {
+          if (Date.now() >= deadline) return null;
+          const x = projected.rect.left + point.x + dx;
+          const y = projected.rect.top + point.y + dy;
+          await page.mouse.click(x, y);
+          const state = await page
+            .waitForFunction(
+              () => {
+                const u = window.__godsEyeView.dataManager.layers
+                  .get('street-level')
+                  .module.getUIState();
+                return u.sequence.selectedId ||
+                  u.street.imageId ||
+                  u.street.loading
+                  ? {
+                      selectedId: u.sequence.selectedId,
+                      sequenceId: u.street.sequenceId,
+                      imageId: u.street.imageId,
+                    }
+                  : false;
+              },
+              { timeout: 800, polling: 50 },
+            )
+            .then((handle) => handle.jsonValue())
+            .catch(() => null);
+          if (state?.selectedId || state?.imageId || state?.sequenceId) {
+            const base = state.sequenceId ?? state.selectedId ?? state.imageId;
+            return {
+              x,
+              y,
+              local: { x: point.x + dx, y: point.y + dy },
+              id: `${prefix}${base}`,
+              viaClick: true,
+            };
+          }
+        }
+      }
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
 async function findPickUntil(
   page,
   prefix,
@@ -696,6 +779,7 @@ async function main() {
     at,
     linePrefix,
     box,
+    fixtureLine = null,
     reset,
     check,
   }) =>
@@ -720,10 +804,15 @@ async function main() {
                 return { x: Math.round(width * 0.3), y: 0, w: 1, h: height };
               })
             : null;
-        const line = await findPickUntil(page, linePrefix, {
-          box: area,
-          timeout: 120_000,
-        });
+        const line =
+          fixtures && fixtureLine
+            ? await findLineByProjection(page, fixtureLine, linePrefix, {
+                timeout: 120_000,
+              })
+            : await findPickUntil(page, linePrefix, {
+                box: area,
+                timeout: 120_000,
+              });
         if (!line && !fixtures) return skipped(`no ${name} line in view`);
         assert.ok(line, `a ${name} line in view`);
         await page.mouse.click(line.x, line.y);
@@ -962,6 +1051,7 @@ async function main() {
         linePrefix: 'kv:line:',
         // A row across the middle crosses the drive, west of the old street.
         box: null,
+        fixtureLine: KV_LINE,
         reset: resetKartaViewFixture,
         check: (street) => {
           assert.equal(street.sequenceId, KV_SEQUENCE_ID);
@@ -978,6 +1068,7 @@ async function main() {
         linePrefix: 'pnx:seq:',
         // The street runs east-west: scan a column left of the middle.
         box: 'column',
+        fixtureLine: PNX_LINE,
         reset: resetPanoramaxFixture,
         check: (street, lineId) => {
           assert.equal(street.sequenceId, lineId, 'the line clicked');
