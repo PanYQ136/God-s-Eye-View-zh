@@ -221,6 +221,7 @@ async function boot(page, url) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean(window.__godsEyeView?.dataManager), {
     timeout: 150_000,
+    polling: 100,
   });
   await page.evaluate(() =>
     document.querySelector('.first-run-explore')?.click(),
@@ -255,8 +256,11 @@ const getUI = (page) =>
 
 const statusIs = (page, text) =>
   page.waitForFunction(
-    (want) => document.getElementById('sl-status').textContent === want,
-    { timeout: 30_000 },
+    (want) => document.getElementById('sl-status').textContent.trim() === want,
+    // Interval polling, like uiUntil: rAF polling starves in headless CI
+    // while Cesium renders through software WebGL, so the wait never
+    // re-evaluates even after the status text has settled.
+    { timeout: 30_000, polling: 100 },
     text,
   );
 
@@ -292,7 +296,7 @@ async function expandPanel(page) {
   await page.waitForFunction(
     () =>
       getComputedStyle(document.getElementById('sl-body')).display === 'flex',
-    { timeout: 10_000 },
+    { timeout: 10_000, polling: 100 },
   );
 }
 
@@ -469,7 +473,7 @@ async function main() {
         await waitForCoverage(page);
         await page.waitForFunction(
           (credit) => document.body.innerHTML.includes(credit),
-          { timeout: 15_000 },
+          { timeout: 15_000, polling: 100 },
           `${name}</a> contributors`,
         );
         const area =
@@ -552,7 +556,7 @@ async function main() {
           await page.waitForFunction(
             () =>
               document.body.innerHTML.includes('Mapillary</a> contributors'),
-            { timeout: 15_000 },
+            { timeout: 15_000, polling: 100 },
           );
         },
       );
@@ -634,7 +638,7 @@ async function main() {
             () =>
               document.getElementById('sl-image-when').textContent.trim()
                 .length > 0,
-            { timeout: 30_000 },
+            { timeout: 30_000, polling: 100 },
           );
           const view = await page.evaluate(() => ({
             hidden: document.getElementById('sl-viewer-wrap').hidden,
