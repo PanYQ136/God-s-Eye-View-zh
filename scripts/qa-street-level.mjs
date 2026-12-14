@@ -333,7 +333,20 @@ async function assertKeyRequired(page) {
       origin: 'user',
     }),
   );
-  await statusIs(page, 'KEY REQUIRED');
+  // The badge re-renders off the render loop, which starves on a software
+  // GPU while terrain streams: wait for the state first, then give the
+  // badge a long window and nudge frames with screenshots.
+  await uiUntil(page, (u) => u.enabled && u.keyRequired, null, 90_000);
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    const text = await page.$eval('#sl-status', (node) =>
+      node.textContent.trim(),
+    );
+    if (text === 'KEY REQUIRED') break;
+    if (Date.now() >= deadline) await statusIs(page, 'KEY REQUIRED');
+    await page.screenshot({ type: 'png' }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
   const shown = await page.evaluate(() => ({
     disabled: document.getElementById('sl-controls').disabled,
     hint: document.getElementById('sl-error').hidden
@@ -1119,6 +1132,7 @@ async function main() {
             'keyless',
             newFixture({ configured: false }),
           );
+          await park(keyless);
           await expandPanel(keyless);
           await assertKeyRequired(keyless);
           await collectRenderErrors(keyless, 'keyless');
