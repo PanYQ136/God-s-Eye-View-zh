@@ -81,6 +81,10 @@
     620px,
     calc(100vh - var(--left-stack-top) - var(--left-stack-gap) - 36px)
   );
+  max-height: min(
+    620px,
+    calc(100dvh - var(--left-stack-top) - var(--left-stack-gap) - 36px)
+  );
   display: flex;
   flex-direction: column;
   min-height: 0;

@@ -319,6 +319,9 @@ export function createPanoramaxProvider({
       const cones = createSequenceCones({
         state,
         async loadImages(sequenceId, { signal }) {
+          // A load entered already cancelled must not claim the drawn
+          // tiles: `drawn` belongs to the selection that superseded it.
+          signal?.throwIfAborted();
           const anchor = anchors.get(sequenceId);
           if (!anchor) return [];
           const tiles = pictureTilesAround(anchor);
@@ -471,6 +474,19 @@ export function createPanoramaxProvider({
           coverage.clear();
           coverage.unblock();
           cones.destroy(cesiumViewer);
+          drawn = null;
+          preferred = null;
+          // Terminal, unlike deactivate's pause: the decoded tiles and
+          // lists go, in-flight picture lookups stop instead of filling
+          // the photo cache for a provider that no longer exists, and
+          // the viewer reference goes so a late select draws nothing.
+          coverageTiles.clear();
+          pictureLists.clear();
+          for (const lookup of inflight.values()) lookup.controller.abort();
+          inflight.clear();
+          photos.clear();
+          anchors.clear();
+          state.viewer = null;
         },
 
         /** The filter changed: redraw. Each draw reads it from the context. */

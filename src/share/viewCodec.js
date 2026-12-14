@@ -83,7 +83,6 @@ const MAX_UNSIGNED_SETTING = 1e6;
 const SCOPE_TERMINUS_MIN_PCT = 94;
 const SCOPE_TERMINUS_MAX_PCT = 100;
 const NAME_GRAMMAR = /^[A-Za-z0-9_-]{1,32}$/;
-const MAX_OPTION_VALUE_CHARS = 256;
 
 const freezeAll = (rows) =>
   Object.freeze(rows.map((row) => Object.freeze(row)));
@@ -1099,7 +1098,12 @@ function decodeLayers(bitsReader, optionsReader, unknown) {
     if (key % 2 === 0) value = String(unz(reader.varint()));
     else {
       const length = reader.varint();
-      if (length > MAX_OPTION_VALUE_CHARS || length > reader.end - reader.pos)
+      // Only a length past the payload is malformed. A text longer than any
+      // current option accepts is the layer-state codec's to reject below,
+      // which tolerates it as an unknown entry (docs/SHARE-LINK-FORMAT.md),
+      // so a newer encoder's long option cannot refuse the whole link. The
+      // payload itself is already bounded by MAX_SHARE_VIEW_CHARS.
+      if (length > reader.end - reader.pos)
         throw new ShareWireError('truncated', 'layer option');
       value = asciiText(reader.bytes.slice(reader.pos, reader.pos + length));
       reader.pos += length;

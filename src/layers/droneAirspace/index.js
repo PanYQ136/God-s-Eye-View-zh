@@ -15,8 +15,25 @@ export function droneAirspaceColor(typeCode) {
   return Cesium.Color.fromCssColorString(droneAirspaceAccent(typeCode));
 }
 
-const ringPositions = (ring) =>
-  ring.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat));
+/**
+ * A ring's Cartesian positions, or null when the ring is not drawable:
+ * fewer than three vertices, or a vertex that is not a finite in-range
+ * [lon, lat] pair. The snapshot source validates its rows, but the layer
+ * accepts any snapshot source, so a malformed ring is skipped here rather
+ * than handed to Cesium as NaN positions.
+ */
+function ringPositions(ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return null;
+  const positions = [];
+  for (const position of ring) {
+    if (!Array.isArray(position) || position.length < 2) return null;
+    const [lon, lat] = position;
+    if (!Number.isFinite(lon) || Math.abs(lon) > 180) return null;
+    if (!Number.isFinite(lat) || Math.abs(lat) > 90) return null;
+    positions.push(Cesium.Cartesian3.fromDegrees(lon, lat));
+  }
+  return positions;
+}
 
 /**
  * FNV-1a over a zone's rings: a short, deterministic fingerprint so a
@@ -70,7 +87,13 @@ export function createDroneAirspaceLayer({
   function publishSelectedCard() {
     if (!canSelect()) return;
     const row = _selectedId ? _rowById.get(_selectedId) : null;
-    if (!row) {
+    // A row without a finite anchor has nowhere to put its card: clear the
+    // selection rather than build a position from NaN degrees.
+    if (
+      !row ||
+      !Number.isFinite(row.anchor?.lon) ||
+      !Number.isFinite(row.anchor?.lat)
+    ) {
       _selectedId = null;
       _selectedCardId = null;
       overlayHost.setEntries(
@@ -204,6 +227,8 @@ export function createDroneAirspaceLayer({
         if (request.signal.aborted || _request !== request || !_enabled)
           return false;
         const { rows } = snapshot;
+        if (!Array.isArray(rows))
+          throw new Error('Malformed drone airspace snapshot');
         _stale = snapshot.stale === true;
         // A stale snapshot is as old as its fetch, not this poll.
         const updatedAt =
@@ -211,10 +236,29 @@ export function createDroneAirspaceLayer({
             ? snapshot.fetchedAt
             : Date.now();
 
+        // Rows the layer can key and draw at all: a string id (first row
+        // wins, as in records.js — a repeated id would also collide in the
+        // entity collection) and a polygons array. Anything else is one
+        // malformed zone, skipped without blanking the rest of the layer.
+        const seenIds = new Set();
+        const drawableRows = rows.filter((row) => {
+          if (
+            !row ||
+            typeof row !== 'object' ||
+            typeof row.stableId !== 'string' ||
+            !row.stableId ||
+            !Array.isArray(row.polygons) ||
+            seenIds.has(row.stableId)
+          )
+            return false;
+          seenIds.add(row.stableId);
+          return true;
+        });
+
         // FAA amends boundaries in its 8-week cycle without any attribute
         // changing, so the geometry is part of the signature.
         const signature = JSON.stringify(
-          rows
+          drawableRows
             .map(({ polygons, ...facts }) => ({
               ...facts,
               geometry: geometryHash(polygons),
@@ -227,22 +271,34 @@ export function createDroneAirspaceLayer({
           _lastError = null;
           return true;
         }
+        // Build beside the live state and commit only once every entity
+        // exists: a row that cannot be drawn leaves the drawn zones and
+        // their row index exactly as they were.
         const nextEntities = [];
-        _rowById.clear();
-        for (const row of rows) {
+        const nextRows = new Map();
+        for (const row of drawableRows) {
+          const anchor = droneAirspaceAnchorDegrees(row.polygons);
+          if (!anchor) continue;
           const color = droneAirspaceColor(row.typeCode);
+          const rowEntities = [];
           for (const [index, rings] of row.polygons.entries()) {
+            if (!Array.isArray(rings) || !rings.length) continue;
             const [outer, ...holes] = rings;
+            // A degenerate outer ring (no anchor of its own) or an
+            // unreadable hole skips this polygon, never the whole zone.
+            if (!droneAirspaceAnchorDegrees([rings])) continue;
             const outerPositions = ringPositions(outer);
-            nextEntities.push(
+            const holePositions = holes.map((hole) => ringPositions(hole));
+            if (!outerPositions || holePositions.some((hole) => !hole))
+              continue;
+            rowEntities.push(
               new Cesium.Entity({
                 id: `drone-airspace:${row.stableId}:${index}`,
                 polygon: {
                   hierarchy: new Cesium.PolygonHierarchy(
                     outerPositions,
-                    holes.map(
-                      (hole) =>
-                        new Cesium.PolygonHierarchy(ringPositions(hole)),
+                    holePositions.map(
+                      (positions) => new Cesium.PolygonHierarchy(positions),
                     ),
                   ),
                   material: new Cesium.ColorMaterialProperty(
@@ -260,18 +316,19 @@ export function createDroneAirspaceLayer({
               }),
             );
           }
+          if (!rowEntities.length) continue;
+          nextEntities.push(...rowEntities);
           const { polygons, ...facts } = row;
-          _rowById.set(row.stableId, {
-            ...facts,
-            anchor: droneAirspaceAnchorDegrees(polygons),
-          });
+          nextRows.set(row.stableId, { ...facts, anchor });
         }
 
         _dataSource.entities.removeAll();
         for (const entity of nextEntities) _dataSource.entities.add(entity);
+        _rowById.clear();
+        for (const [stableId, row] of nextRows) _rowById.set(stableId, row);
         _snapshotSignature = signature;
         if (_selectedId) publishSelectedCard();
-        _count = rows.length;
+        _count = nextRows.size;
         _lastUpdate = updatedAt;
         _lastError = null;
         console.log(
@@ -320,6 +377,8 @@ export function createDroneAirspaceLayer({
       for (const row of _rowById.values()) {
         if (result.length >= limit) break;
         const { anchor, stableId, ...facts } = row;
+        if (!Number.isFinite(anchor?.lon) || !Number.isFinite(anchor?.lat))
+          continue;
         result.push({
           id: stableId,
           ...facts,

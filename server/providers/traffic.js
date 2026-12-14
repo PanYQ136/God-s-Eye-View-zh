@@ -96,7 +96,7 @@ export function tomtomProxy() {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
       // Write-then-rename: a truncated budget file would reset the day's
       // count on the next boot and silently un-govern the spend.
-      const temp = `${BUDGET_PATH}.${process.pid}.tmp`;
+      const temp = `${BUDGET_PATH}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
       await fsp.writeFile(temp, JSON.stringify(budget), 'utf8');
       await fsp.rename(temp, BUDGET_PATH);
     } catch (err) {
@@ -138,7 +138,7 @@ export function tomtomProxy() {
       // Write-then-rename so a kill mid-write cannot leave a truncated
       // tile that later reads back as a corrupt (but "fresh") cache entry.
       const target = tilePath(key);
-      const temp = `${target}.${process.pid}.tmp`;
+      const temp = `${target}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
       await fsp.writeFile(temp, buf);
       await fsp.rename(temp, target);
     } catch (err) {

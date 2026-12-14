@@ -87,6 +87,14 @@
   --z-fab: 160;
   /* New floating layers land in the 160–180 band. */
   --z-overlay: 170;
+  /* Phone-shell ladder (mobile-shell.css): backdrop under the sheet, the
+     sheet under the open dock, the lifted credit above the dock, the tab
+     bar topmost. Values match the literals they replaced. */
+  --z-mobile-backdrop: 155;
+  --z-mobile-sheet: 160;
+  --z-mobile-dock: 165;
+  --z-mobile-credit: 166;
+  --z-mobile-tab: 170;
   --z-gpu-notice: 210;
   --z-clean-exit: 300;
 
@@ -280,6 +288,7 @@ body {
   display: none;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   opacity: 0;
   pointer-events: none;
   clip-path: circle(min(40vw, 52vh) at 50% 50%);

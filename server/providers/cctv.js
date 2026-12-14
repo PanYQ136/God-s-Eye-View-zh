@@ -306,6 +306,7 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
               res.writeHead(body ? 200 : 404, {
                 'Content-Type': 'video/mp2t',
                 'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
               });
               res.end(body || undefined);
               return;
@@ -342,6 +343,7 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
               res.writeHead(200, {
                 'Content-Type': 'application/vnd.apple.mpegurl',
                 'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
                 'X-CCTV-Source': 'hls-pull',
                 'X-CCTV-Session': entry.token,
               });

@@ -146,6 +146,73 @@ test('a second click on a loading sequence does not start another lookup', async
   assert.equal(source.calls[0].signal.aborted, false);
 });
 
+test('destroy cancels the lookup, destroys an unremoved collection, and selects nothing until re-initialised', async () => {
+  const { state, source, sequences, drawn } = setup();
+  let destroyed = false;
+  state.sequence.collection.destroy = () => {
+    destroyed = true;
+  };
+  state.sequence.collection.isDestroyed = () => destroyed;
+  sequences.select('A');
+  source.last('A').resolve(records('A'));
+  await settle();
+  assert.deepEqual(drawn(), ['A-0', 'A-1']);
+
+  // The scene no longer holds the collection: destroy must release it
+  // itself rather than only dropping the reference.
+  const viewer = { scene: { primitives: { remove: () => false } } };
+  sequences.select('B');
+  sequences.destroy(viewer);
+  assert.equal(source.last('B').signal.aborted, true);
+  assert.equal(destroyed, true, 'the billboard collection was destroyed');
+  assert.equal(state.sequence.collection, null);
+  assert.equal(state.sequence.selectedId, null);
+  assert.equal(state.sequence.loading, false);
+  assert.equal(state.sequence.abort, null);
+
+  // A late answer draws nothing, and a fresh select starts no lookup.
+  source.last('B').resolve(records('B'));
+  await settle();
+  sequences.select('B');
+  await settle();
+  assert.equal(source.calls.filter((c) => c.sequenceId === 'B').length, 1);
+  assert.equal(state.sequence.selectedId, null);
+
+  // Re-initialising on a viewer (the provider init path) revives it.
+  const revived = {
+    scene: {
+      frameState: { mode: Cesium.SceneMode.SCENE3D },
+      updateHeight: () => () => {},
+      getHeight: () => undefined,
+      primitives: { add() {}, remove: () => true },
+      preRender: { addEventListener: () => () => {} },
+    },
+    camera: { positionWC: new Cesium.Cartesian3(0, 0, 1e8) },
+  };
+  state.viewer = revived;
+  sequences.ensureCollections(revived);
+  sequences.select('B');
+  assert.equal(source.calls.filter((c) => c.sequenceId === 'B').length, 2);
+  source.last('B').resolve(records('B'));
+  await settle();
+  assert.equal(state.sequence.collection.length, 2);
+  sequences.destroy(revived);
+});
+
+test('a load that ignores its abort still cannot overwrite a newer selection', async () => {
+  const { state, source, sequences, drawn } = setup();
+  sequences.select('A');
+  sequences.select('B', { force: true });
+  // B answers first; A's source ignores the abort and answers after.
+  source.last('B').resolve(records('B'));
+  await settle();
+  source.last('A').resolve(records('A'));
+  await settle();
+  assert.deepEqual(drawn(), ['B-0', 'B-1']);
+  assert.equal(state.sequence.selectedId, 'B');
+  assert.equal(state.sequence.error, null);
+});
+
 test('clearSelection cancels the lookup and drops the highlight', async () => {
   const { state, source, sequences, highlights, drawn } = setup();
   sequences.select('A');

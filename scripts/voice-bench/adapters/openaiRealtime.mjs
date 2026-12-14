@@ -55,9 +55,17 @@ export function createOpenAiRealtimeAdapter({ model, turnTimeoutMs = 45_000 }) {
         let cur = null; // { r, t0, continuations, needContinuation, turn, timer }
         let closed = false;
         const send = (o) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
+        // The per-turn timer only starts at session.updated; without a setup
+        // deadline a socket that connects but never completes setup hangs
+        // the whole bench instead of failing one dialogue.
+        const setupTimer = setTimeout(
+          () => shutdown(`setup timeout after ${turnTimeoutMs} ms`),
+          turnTimeoutMs,
+        );
         const shutdown = (error) => {
           if (closed) return;
           closed = true;
+          clearTimeout(setupTimer);
           if (cur) {
             clearTimeout(cur.timer);
             if (error) cur.r.errors.push(error);
@@ -107,6 +115,7 @@ export function createOpenAiRealtimeAdapter({ model, turnTimeoutMs = 45_000 }) {
             return;
           }
           if (m.type === 'session.updated' && setupMs === null) {
+            clearTimeout(setupTimer);
             setupMs = Date.now() - tSetup;
             startTurn(0);
             return;

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {
   PASS, PASS_SKIPS, FAIL, CRASH, SKIP, OUTCOMES,
   normalizeVerdict, classifyNoScoreboard, readResultLine, readCockpit,
+  readOverlaySummary,
   readFloorVerdict, keyGuard, applyKnownConditions, requiredCreditFor, satisfiesEngines,
   isCalibratedAllocationRuntime, trafficFlowInconclusive,
   CREDIT_EXPECTATIONS, CREDIT_EXEMPT_LAYERS,
@@ -230,4 +231,31 @@ test('expectation and exemption lists never overlap', () => {
   for (const id of Object.keys(CREDIT_EXEMPT_LAYERS)) {
     assert.equal(CREDIT_EXPECTATIONS[id], undefined, `${id} cannot be both expected and exempt`);
   }
+});
+
+// ── D12 overlay baseline: CI must not skip a baseline that never ran ──────
+test('D12: a harness that never reported is an ENV skip locally but a FAIL in CI', () => {
+  const parse = readOverlaySummary('telegeography-submarine-cables', '/nonexistent/D12.json');
+  const transcript = run({ code: 1, err: 'Dev server unavailable at http://localhost:4176' });
+  const savedCi = process.env.CI;
+  try {
+    delete process.env.CI;
+    const local = parse(transcript);
+    assert.equal(local.status, SKIP);
+    assert.equal(local.tag, 'ENV');
+    process.env.CI = 'true';
+    const ci = parse(transcript);
+    assert.equal(ci.status, FAIL);
+    assert.match(ci.detail, /did not run in CI/);
+  } finally {
+    if (savedCi === undefined) delete process.env.CI;
+    else process.env.CI = savedCi;
+  }
+});
+
+test('D12: a measured run with no readable JSON crashes, in CI and out', () => {
+  const parse = readOverlaySummary('telegeography-submarine-cables', '/nonexistent/D12.json');
+  const v = parse(run({ out: 'Summary: 1 measured · 0 skipped · 0 errors' }));
+  assert.equal(v.status, CRASH);
+  assert.match(v.detail, /no readable --json/);
 });

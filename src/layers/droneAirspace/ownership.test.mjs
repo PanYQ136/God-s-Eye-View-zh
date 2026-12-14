@@ -92,6 +92,89 @@ test('each zone polygon renders as one filled entity with its outline', async ()
   assert.equal(h.layer.getStats().count, 2);
 });
 
+test('a refresh replaces the drawn zones instead of accumulating them', async () => {
+  let rows = [row, { ...row, stableId: '400', polygons: [[ring], [ring]] }];
+  const h = harness({ getSnapshot: async () => rows });
+  await h.layer.update(h.viewer);
+  assert.equal(h.sources[0].entities.values.length, 3);
+  rows = [{ ...row, name: 'P-56 amended' }];
+  await h.layer.update(h.viewer);
+  assert.equal(h.sources[0].entities.values.length, 1);
+  assert.equal(h.layer.getStats().count, 1);
+});
+
+test('malformed and degenerate rows are skipped, never drawn with NaN', async () => {
+  const degenerate = [
+    [-77, 38.9],
+    [-77, 38.9],
+    [-77, 38.9],
+    [-77, 38.9],
+  ];
+  const h = harness(
+    {
+      getSnapshot: async () => [
+        null,
+        { stableId: 42, polygons: [[ring]] },
+        { ...row, stableId: 'no-polygons', polygons: undefined },
+        { ...row, stableId: 'empty', polygons: [] },
+        { ...row, stableId: 'degenerate', polygons: [[degenerate]] },
+        {
+          ...row,
+          stableId: 'nan',
+          polygons: [
+            [
+              [
+                [-77.04, 38.89],
+                [NaN, 38.89],
+                [-77.03, 38.9],
+                [-77.04, 38.89],
+              ],
+            ],
+          ],
+        },
+        // A repeated id keeps the first row, as records.js does.
+        row,
+        { ...row, name: 'duplicate must not replace or collide' },
+      ],
+    },
+    { pick: () => ({ id: 'drone-airspace:310:0' }) },
+  );
+  assert.equal(await h.layer.update(h.viewer), true);
+  const entities = h.sources[0].entities.values;
+  assert.equal(entities.length, 1);
+  assert.equal(entities[0].id, 'drone-airspace:310:0');
+  assert.equal(h.layer.getStats().count, 1);
+  const records = h.layer.getAnalystRecords();
+  assert.equal(records.length, 1);
+  assert.ok(Number.isFinite(records[0].lon));
+  assert.ok(Number.isFinite(records[0].lat));
+  // The one drawable zone still selects and cards normally.
+  h.clicks.handler({ position: { x: 10, y: 10 } });
+  const entries = h.overlay.entries.get('drone-airspace');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].title, 'PROHIBITED · P-56');
+  assert.ok(Number.isFinite(entries[0].position.x));
+  assert.ok(Number.isFinite(entries[0].position.y));
+  assert.ok(Number.isFinite(entries[0].position.z));
+});
+
+test('a zone with one degenerate polygon still draws its usable polygon', async () => {
+  const degenerate = [
+    [-76, 38],
+    [-76, 38],
+    [-76, 38],
+    [-76, 38],
+  ];
+  const h = harness({
+    getSnapshot: async () => [{ ...row, polygons: [[degenerate], [ring]] }],
+  });
+  assert.equal(await h.layer.update(h.viewer), true);
+  const entities = h.sources[0].entities.values;
+  assert.equal(entities.length, 1);
+  assert.equal(entities[0].id, 'drone-airspace:310:1');
+  assert.equal(h.layer.getStats().count, 1);
+});
+
 test('clicking a zone publishes its card; empty space clears it', async () => {
   let pickResult = null;
   const h = harness(

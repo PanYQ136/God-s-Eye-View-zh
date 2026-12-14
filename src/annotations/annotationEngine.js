@@ -1147,7 +1147,8 @@ export function createAnnotationEngine({
         // resolved area with the same anchor + ring, keeping THIS mark (latest caption
         // wins, exactly like the add-time replace path). Not an auto-clear — it removes
         // a second representation of the same mark, never a distinct one.
-        if (!anno.outlineUnavailable)
+        if (!anno.outlineUnavailable) {
+          let collapsed = false;
           for (const other of annotations.values()) {
             if (
               other.id === anno.id ||
@@ -1169,11 +1170,22 @@ export function createAnnotationEngine({
             try {
               removeRendered(other);
               annotations.delete(other.id);
+              collapsed = true;
             } catch {
               // The duplicate's failure is its own: leave it addressable for
               // later cleanup and keep this mark's installed outline.
             }
           }
+          if (collapsed) {
+            // The board lost a mark outside annotate()/remove(): the Draw
+            // list and the render hold must hear about it, or a hidden
+            // upgrader collapsing the last visible mark leaves a stale
+            // list row and a continuous-render hold with nothing visible
+            // left to draw.
+            syncAnnotationHold();
+            notifyChange();
+          }
+        }
       }
       renderer.sync(annotations);
       if (groundInstallation || (fp && !anno.outlineUnavailable))
@@ -1600,6 +1612,7 @@ export function createAnnotationEngine({
 
   /** Hide or show one mark; a hidden mark stays on the board at alpha 0. */
   function setHidden(id, hidden) {
+    if (destroyed) return false;
     const anno = annotations.get(id);
     if (!anno) return false;
     anno.hidden = Boolean(hidden);
@@ -1620,6 +1633,7 @@ export function createAnnotationEngine({
    * when it is added, so the mark is added again with the new look.
    */
   function restyle(id, { name, color } = {}) {
+    if (destroyed) return false;
     const anno = annotations.get(id);
     if (!anno?.manual) return false;
     if (name !== undefined) {
@@ -1649,6 +1663,7 @@ export function createAnnotationEngine({
 
   /** Fly the camera to one mark; a line is framed whole, not by its start. */
   function frame(id) {
+    if (destroyed) return false;
     const anno = annotations.get(id);
     if (!anno) return false;
     if (anno.type === 'route' && anno.path?.length) {
@@ -1678,6 +1693,7 @@ export function createAnnotationEngine({
 
   /** Begin a graceful fade-out of everything, then remove. */
   function fadeOutAll() {
+    if (destroyed) return;
     const now = performance.now();
     for (const anno of annotations.values()) {
       anno.expiring = true;

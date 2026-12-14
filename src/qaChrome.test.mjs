@@ -8,14 +8,18 @@ import {
 
 test('gates keep macOS Chrome where it is installed', () => {
   assert.equal(
-    chromeExecutablePath({ env: {}, exists: (p) => p === MACOS_CHROME }),
+    chromeExecutablePath({
+      env: {},
+      exists: (p) => p === MACOS_CHROME,
+      platform: 'darwin',
+    }),
     MACOS_CHROME,
   );
 });
 
-test('gates fall back to Puppeteer’s browser without macOS Chrome', () => {
+test('gates fall back to Puppeteer’s browser without an installed Chrome', () => {
   assert.equal(
-    chromeExecutablePath({ env: {}, exists: () => false }),
+    chromeExecutablePath({ env: {}, exists: () => false, platform: 'linux' }),
     undefined,
   );
 });
@@ -25,8 +29,53 @@ test('an explicit executable path wins', () => {
     chromeExecutablePath({
       env: { PUPPETEER_EXECUTABLE_PATH: 'C:\\Chrome\\chrome.exe' },
       exists: () => true,
+      platform: 'win32',
     }),
     'C:\\Chrome\\chrome.exe',
+  );
+});
+
+test('CHROME_PATH wins over PUPPETEER_EXECUTABLE_PATH and platform probes', () => {
+  assert.equal(
+    chromeExecutablePath({
+      env: {
+        CHROME_PATH: '/opt/chrome/chrome',
+        PUPPETEER_EXECUTABLE_PATH: '/other/chrome',
+      },
+      exists: () => true,
+      platform: 'linux',
+    }),
+    '/opt/chrome/chrome',
+  );
+});
+
+test('a stale env path falls through to the platform probe', () => {
+  assert.equal(
+    chromeExecutablePath({
+      env: { CHROME_PATH: '/gone/chrome' },
+      exists: (p) => p === '/usr/bin/chromium',
+      platform: 'linux',
+    }),
+    '/usr/bin/chromium',
+  );
+});
+
+test('Windows and Linux probes find their installed Chrome', () => {
+  assert.equal(
+    chromeExecutablePath({
+      env: {},
+      exists: (p) => p.endsWith('chrome.exe'),
+      platform: 'win32',
+    }),
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  );
+  assert.equal(
+    chromeExecutablePath({
+      env: {},
+      exists: (p) => p === '/usr/bin/google-chrome-stable',
+      platform: 'linux',
+    }),
+    '/usr/bin/google-chrome-stable',
   );
 });
 

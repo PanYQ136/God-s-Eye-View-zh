@@ -409,22 +409,37 @@ export function initDrawTool({
   }
 
   function releaseSceneHandler() {
+    // Each step is best-effort: if the viewer (or its canvas) was disposed
+    // first, a throw here must not skip the remaining teardown — destroy()
+    // still has DOM listeners and the preview source to release after us.
     if (handler) {
-      handler.destroy();
+      try {
+        handler.destroy();
+      } catch {
+        /* canvas already torn down */
+      }
       handler = null;
     }
     if (savedSingleClick) {
-      viewer.screenSpaceEventHandler.setInputAction(
-        savedSingleClick,
-        Cesium.ScreenSpaceEventType.LEFT_CLICK,
-      );
+      try {
+        viewer.screenSpaceEventHandler.setInputAction(
+          savedSingleClick,
+          Cesium.ScreenSpaceEventType.LEFT_CLICK,
+        );
+      } catch {
+        /* viewer already disposed */
+      }
       savedSingleClick = null;
     }
     if (savedDoubleClick) {
-      viewer.screenSpaceEventHandler.setInputAction(
-        savedDoubleClick,
-        Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK,
-      );
+      try {
+        viewer.screenSpaceEventHandler.setInputAction(
+          savedDoubleClick,
+          Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK,
+        );
+      } catch {
+        /* viewer already disposed */
+      }
       savedDoubleClick = null;
     }
     // Drop the keydown listener bound alongside this handler.

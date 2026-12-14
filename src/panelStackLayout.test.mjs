@@ -312,7 +312,7 @@ test('Utilities sits between Data Layers and Scenes and follows the left panels 
   // Directions stays reachable in Cockpit; only Draw and Import step aside.
   assert.match(css, /body\.cockpit-mode #utilities-panel \.utilities-tools \{\s*display: none !important;/);
   assert.doesNotMatch(css, /body\.cockpit-mode #left-panel-stack > #utilities-panel[,\s{]/);
-  assert.match(css, /body\.mobile-shell\[data-mobile-sheet='layers'\]\s+#left-panel-stack\s+> #utilities-panel,/);
+  assert.match(css, /body\.mobile-shell\[data-mobile-sheet='layers'\]\s+#left-panel-stack\s+> #utilities-panel:not\(\[hidden\]\),/);
 });
 
 test('every left panel has its rail item, Utilities with its own icon', async () => {

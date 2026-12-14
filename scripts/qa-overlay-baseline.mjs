@@ -21,8 +21,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
+import { chromeExecutablePath } from './qa-chrome.mjs';
 
-const CHROME_EXECUTABLE = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+// Undefined when no installed Chrome is found: Puppeteer then launches the
+// browser it manages, so the harness runs on Linux/Windows CI too.
+const CHROME_EXECUTABLE = chromeExecutablePath();
 const DEFAULT_URL = 'http://localhost:4176';
 const VIEWPORT = Object.freeze({ width: 1440, height: 900 });
 const SAMPLE_MS = 5_000;
@@ -830,9 +833,6 @@ function unavailableRenderer(renderer) {
 }
 
 async function main() {
-  if (!fs.existsSync(CHROME_EXECUTABLE)) {
-    throw new Error(`Required Chrome executable not found: ${CHROME_EXECUTABLE}`);
-  }
   if (!Number.isFinite(DPR) || DPR <= 0) throw new Error(`Invalid --dpr value: ${DPR}`);
   const scenes = selectedScenes();
   if (DIST_DIR && (!fs.existsSync(DIST_DIR) || !fs.statSync(DIST_DIR).isDirectory())) {
@@ -844,7 +844,7 @@ async function main() {
   }
 
   const browser = await puppeteer.launch({
-    executablePath: CHROME_EXECUTABLE,
+    ...(CHROME_EXECUTABLE ? { executablePath: CHROME_EXECUTABLE } : {}),
     headless: HEADFUL ? false : 'new',
     args: [
       ...(HARDWARE_GPU ? [] : ['--enable-unsafe-swiftshader', '--use-gl=swiftshader']),
@@ -901,7 +901,7 @@ async function main() {
       },
       viewport: { ...VIEWPORT, dpr: browserContext.dpr },
       gpuMode: HARDWARE_GPU ? 'hardware' : 'swiftshader',
-      chromeExecutable: CHROME_EXECUTABLE,
+      chromeExecutable: CHROME_EXECUTABLE ?? 'puppeteer-managed',
       chromeArgs: HARDWARE_GPU
         ? ['--no-sandbox']
         : ['--enable-unsafe-swiftshader', '--use-gl=swiftshader', '--no-sandbox'],
@@ -916,7 +916,7 @@ async function main() {
       printScene(result);
     }
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
   }
 
   run.summary = {
@@ -926,9 +926,19 @@ async function main() {
   };
   console.log(`Summary: ${run.summary.ok} measured · ${run.summary.skipped} skipped · ${run.summary.errors} errors`);
   if (JSON_PATH) {
-    fs.mkdirSync(path.dirname(path.resolve(JSON_PATH)), { recursive: true });
-    fs.writeFileSync(JSON_PATH, `${JSON.stringify(run, null, 2)}\n`);
-    console.log(`JSON: ${path.resolve(JSON_PATH)}`);
+    // Write-then-rename: an interrupted run must not leave a truncated
+    // baseline for the next comparison to misread.
+    const jsonTarget = path.resolve(JSON_PATH);
+    fs.mkdirSync(path.dirname(jsonTarget), { recursive: true });
+    const jsonTmp = `${jsonTarget}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(jsonTmp, `${JSON.stringify(run, null, 2)}\n`);
+      fs.renameSync(jsonTmp, jsonTarget);
+    } catch (error) {
+      fs.rmSync(jsonTmp, { force: true });
+      throw error;
+    }
+    console.log(`JSON: ${jsonTarget}`);
   }
   if (run.summary.errors > 0) process.exitCode = 1;
   if (HARDWARE_GPU && run.summary.ok === 0) {

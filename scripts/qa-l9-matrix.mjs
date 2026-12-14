@@ -470,7 +470,16 @@ function readOverlaySummary(layerId, jsonPath) {
     const sole = soleVerdict(OVERLAY_RE, 'Summary', { out, err });
     if (sole.verdict) return sole.verdict;
     const m = sole.matches[0];
-    if (!m) return classifyNoScoreboard('Summary', { code, out, err });
+    if (!m) {
+      const verdict = classifyNoScoreboard('Summary', { code, out, err });
+      // In CI the overlay baseline is a required gate, not an optional probe:
+      // an environment skip there would mask a baseline that never ran (e.g.
+      // Chrome missing), so CI reports it as a failure instead.
+      if (process.env.CI && verdict.status === SKIP) {
+        return fail(`overlay baseline did not run in CI — ${verdict.detail}`);
+      }
+      return verdict;
+    }
     const [, measured, skipped, errors] = m;
     if (Number(errors) > 0) return fail(`${measured} measured, ${errors} errors`);
     if (Number(measured) === 0) {
@@ -1220,6 +1229,14 @@ async function runBrowserGroup(record) {
       // failure under test the MISSING KEY, not a missing microphone.
       '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
   });
+  try {
+    await runBrowserChecks(browser, { emit, only });
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function runBrowserChecks(browser, { emit, only }) {
   env.browserVersion = await browser.version();
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
@@ -1329,7 +1346,6 @@ async function runBrowserGroup(record) {
     for (const [id] of BROWSER_CHECKS.slice(1)) {
       emit(id, skip('app did not boot — see C1', 'ENV'), 0);
     }
-    await browser.close();
     return;
   }
 
@@ -2034,8 +2050,6 @@ async function runBrowserGroup(record) {
     }
     return pass(`keyless voice degrades honestly: status="${surfaced.status}", detail="${surfaced.detail}", reason "${surfaced.recentError?.message}"; globe still alive`);
   });
-
-  await browser.close();
 }
 
 // ── preflight ─────────────────────────────────────────────────────────────
@@ -2330,6 +2344,7 @@ if (import.meta.url === invokedPath) {
 export {
   PASS, PASS_SKIPS, FAIL, CRASH, SKIP, OUTCOMES,
   normalizeVerdict, classifyNoScoreboard, readResultLine, readCockpit, satisfiesEngines,
+  readOverlaySummary,
   isCalibratedAllocationRuntime, trafficFlowInconclusive,
   soleVerdict, RESULT_RE, COCKPIT_RE, FLOOR_RE,
   readFloorVerdict, keyGuard, applyKnownConditions, requiredCreditFor,

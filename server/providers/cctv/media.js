@@ -169,12 +169,47 @@ export function cctvLiveMediaType(feedType, contentType) {
     : `multipart/x-mixed-replace; boundary="${boundary}"`;
 }
 
+/** Media essences a relayed camera body may be served as. */
+const CCTV_RELAY_MEDIA_TYPES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/mp2t',
+  'application/vnd.apple.mpegurl',
+  'application/x-mpegurl',
+  'application/octet-stream',
+  ...CCTV_RASTER_IMAGE_TYPES,
+]);
+
+/**
+ * The type a relayed media body is served as: the validated essence when it
+ * is a known media type, else octet-stream. The route already passes the
+ * feed kind's checked type; this is the backstop so no caller — present or
+ * future — can relay an upstream-declared text/html (or any other active
+ * type) under this origin. MJPEG keeps its checked boundary.
+ *
+ * @param {string|null|undefined} contentType
+ * @returns {string}
+ */
+function relayMediaType(contentType) {
+  const parsed = parseMediaType(contentType);
+  if (!parsed) return 'application/octet-stream';
+  if (parsed.essence === 'multipart/x-mixed-replace')
+    return (
+      cctvLiveMediaType('mjpeg', contentType) || 'application/octet-stream'
+    );
+  return CCTV_RELAY_MEDIA_TYPES.has(parsed.essence)
+    ? parsed.essence
+    : 'application/octet-stream';
+}
+
 /**
  * Pipe an upstream fetch Response (image or video) to the client HTTP response.
  *
- * Forwards Content-Type, Content-Length, Content-Range, Accept-Ranges, and
- * Cache-Control headers from the upstream. Falls back to buffered arrayBuffer
- * if the body is not streamable.
+ * Forwards Content-Length, Content-Range, Accept-Ranges, and Cache-Control
+ * headers from the upstream; the Content-Type is the caller's validated type
+ * (or a sanitized essence), never the upstream's raw declaration. A body
+ * that cannot be streamed is read under the media byte cap instead of being
+ * buffered without one.
  *
  * @param {import('http').ServerResponse} res
  * @param {Response} upstream - fetch() Response object.
@@ -192,17 +227,20 @@ export async function proxyMediaResponse(
   {
     sourceHeader = 'upstream',
     idleTimeoutMs = CCTV_MEDIA_IDLE_TIMEOUT_MS,
-    contentType = upstream.headers.get('content-type') ||
-      'application/octet-stream',
+    contentType,
   } = {},
 ) {
+  const relayedType = relayMediaType(
+    contentType ?? upstream.headers.get('content-type'),
+  );
   const cacheControl = upstream.headers.get('cache-control') || 'no-store';
   const contentLength = upstream.headers.get('content-length');
   const contentRange = upstream.headers.get('content-range');
   const acceptRanges = upstream.headers.get('accept-ranges');
   const headers = {
-    'Content-Type': contentType,
+    'Content-Type': relayedType,
     'Cache-Control': cacheControl,
+    'X-Content-Type-Options': 'nosniff',
     'X-CCTV-Source': sourceHeader,
   };
   if (contentLength) headers['Content-Length'] = contentLength;
@@ -229,14 +267,28 @@ export async function proxyMediaResponse(
     return;
   }
 
-  res.writeHead(upstream.status, headers);
-
   const stream = toReadable(upstream.body);
   if (!stream) {
-    const buf = Buffer.from(await upstream.arrayBuffer());
+    // Not streamable (a body with no reader): read it under the same cap a
+    // declared length is held to, before any header goes out, so an
+    // oversized body is a clean 502 rather than an unbounded buffer.
+    const buf = upstream.body
+      ? await readCappedResponseBytes(upstream, CCTV_MEDIA_MAX_BODY_BYTES)
+      : Buffer.alloc(0);
+    if (!buf) {
+      res.writeHead(502, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify({ error: 'Upstream media exceeds size cap' }));
+      return;
+    }
+    res.writeHead(upstream.status, headers);
     res.end(buf);
     return;
   }
+
+  res.writeHead(upstream.status, headers);
 
   // The header deadline only covers the wait for a response line. Past that an
   // upstream can hold the connection open and send nothing at all, and the
@@ -305,7 +357,23 @@ export async function proxyMediaResponse(
   // Attached after the pipe because a data listener resumes the stream, and
   // flowing before the destination is attached would spill chunks nobody
   // forwards. Only bytes from upstream renew the deadline.
-  stream.on('data', armIdleDeadline);
+  //
+  // Finite media (mp4/webm files, range answers) is also held to the media
+  // byte cap as it flows: a chunked body declares no length to check up
+  // front, and without a running total it could stream without bound.
+  // Live MJPEG is exempt — it is unbounded by design and already bounded
+  // by the idle deadline and the downstream-close release above.
+  const liveMultipart = relayedType.startsWith('multipart/x-mixed-replace');
+  let relayedBytes = 0;
+  stream.on('data', (chunk) => {
+    armIdleDeadline();
+    if (liveMultipart) return;
+    relayedBytes += chunk.length;
+    if (relayedBytes > CCTV_MEDIA_MAX_BODY_BYTES) {
+      releaseUpstream();
+      if (!res.writableEnded) res.end();
+    }
+  });
 }
 
 /**

@@ -1,4 +1,5 @@
-/* ── Phone shell (≤720px, body.mobile-shell; src/ui/mobileShell.js) ─────────
+/* ── Phone shell (≤760px or short coarse-pointer landscape, body.mobile-shell;
+ * src/ui/mobileShell.js, gate in src/ui/viewport.js) ───────────────────────
  * The globe is full screen. A bottom tab bar opens one sheet; the sheet shows
  * the panels of that tab from the rails or dock, everything else stays hidden.
  */
@@ -9,19 +10,15 @@
   --mobile-tab-space: calc(
     var(--mobile-tab-height) + var(--mobile-bottom-inset)
   );
+  /* vh first, dvh second: browsers without dvh drop the second line and
+     keep the vh size; dvh-capable browsers track the area mobile toolbars
+     leave visible, so sheets do not jump as the address bar collapses. */
   --mobile-sheet-max-height: min(62vh, calc(100vh - 168px));
+  --mobile-sheet-max-height: min(62dvh, calc(100dvh - 168px));
   --mobile-dock-sheet-max-height: 34vh;
+  --mobile-dock-sheet-max-height: 34dvh;
   --mobile-rail-under-dock-max-height: 40vh;
-}
-
-/* Dynamic viewport units keep sheets inside the area a mobile browser's
-   toolbars leave visible. */
-@supports (height: 1dvh) {
-  :root {
-    --mobile-sheet-max-height: min(62dvh, calc(100dvh - 168px));
-    --mobile-dock-sheet-max-height: 34dvh;
-    --mobile-rail-under-dock-max-height: 40dvh;
-  }
+  --mobile-rail-under-dock-max-height: 40dvh;
 }
 
 #mobile-tab-bar,
@@ -34,7 +31,7 @@ body.mobile-shell #mobile-tab-bar {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 170;
+  z-index: var(--z-mobile-tab, 170);
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   height: var(--mobile-tab-space);
@@ -79,7 +76,7 @@ body.mobile-shell .mobile-tab:focus-visible {
 body.mobile-shell[data-mobile-sheet] #mobile-sheet-backdrop:not([hidden]) {
   position: fixed;
   inset: 0 0 var(--mobile-tab-space);
-  z-index: 155;
+  z-index: var(--z-mobile-backdrop, 155);
   display: block;
   background: rgba(0, 0, 0, 0.18);
 }
@@ -135,7 +132,7 @@ body.mobile-shell[data-mobile-sheet='more'] #right-context-rail {
   right: 0;
   bottom: var(--mobile-tab-space);
   left: 0;
-  z-index: 160;
+  z-index: var(--z-mobile-sheet, 160);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -164,28 +161,37 @@ body.mobile-shell #right-context-rail > #recent-imagery-panel {
 }
 
 /* Rail-scoped ids so a rail's own hiding rules (for example the Tactical HUD
-   hiding collapsed siblings) never take a panel out of an open sheet. */
-body.mobile-shell[data-mobile-sheet='layers'] #left-panel-stack > #data-panel,
+   hiding collapsed siblings) never take a panel out of an open sheet. Every
+   selector carries :not([hidden]): an author display beats the UA's
+   [hidden] rule, so without the guard a sheet would resurrect a panel its
+   owner hid (the Weather and Recent Imagery selectors already had it). */
 body.mobile-shell[data-mobile-sheet='layers']
   #left-panel-stack
-  > #utilities-panel,
-body.mobile-shell[data-mobile-sheet='layers'] #left-panel-stack > #scene-panel,
+  > #data-panel:not([hidden]),
+body.mobile-shell[data-mobile-sheet='layers']
+  #left-panel-stack
+  > #utilities-panel:not([hidden]),
+body.mobile-shell[data-mobile-sheet='layers']
+  #left-panel-stack
+  > #scene-panel:not([hidden]),
 body.mobile-shell[data-mobile-sheet='cameras']
   #right-context-rail
-  > #cctv-panel,
+  > #cctv-panel:not([hidden]),
 body.mobile-shell[data-mobile-sheet='cameras']
   #right-context-rail
-  > #street-level-panel,
+  > #street-level-panel:not([hidden]),
 body.mobile-shell[data-mobile-sheet='context']
   #right-context-rail
-  > #global-context-panel,
+  > #global-context-panel:not([hidden]),
 body.mobile-shell[data-mobile-sheet='context']
   #right-context-rail
   > #weather-panel:not([hidden]),
 body.mobile-shell[data-mobile-sheet='context']
   #right-context-rail
   > #recent-imagery-panel:not([hidden]),
-body.mobile-shell[data-mobile-sheet='more'] #right-context-rail > #pp-toggles {
+body.mobile-shell[data-mobile-sheet='more']
+  #right-context-rail
+  > #pp-toggles:not([hidden]) {
   position: relative;
   inset: auto;
   display: block;
@@ -245,12 +251,16 @@ body.mobile-shell #control-panel {
 }
 
 body.mobile-shell[data-mobile-sheet] #command-dock {
-  z-index: 165;
+  z-index: var(--z-mobile-dock, 165);
   bottom: calc(var(--mobile-tab-space) + var(--mobile-sheet-height, 0px) + 8px);
 }
 
-body.mobile-shell[data-mobile-sheet='search'] :is(#command-dock, .lc-stage) > #location-bar,
-body.mobile-shell[data-mobile-sheet='more'] :is(#command-dock, .lc-stage) > #control-panel {
+body.mobile-shell[data-mobile-sheet='search']
+  :is(#command-dock, .lc-stage)
+  > #location-bar:not([hidden]),
+body.mobile-shell[data-mobile-sheet='more']
+  :is(#command-dock, .lc-stage)
+  > #control-panel:not([hidden]) {
   position: relative;
   inset: auto;
   display: flex;
@@ -290,7 +300,7 @@ body.mobile-shell[data-mobile-sheet='context']
   right: 0 !important;
   bottom: var(--mobile-tab-space) !important;
   left: 0 !important;
-  z-index: 160 !important;
+  z-index: var(--z-mobile-sheet, 160) !important;
   width: auto !important;
   height: auto !important;
   max-height: var(--mobile-sheet-max-height) !important;
@@ -343,7 +353,9 @@ body.mobile-shell[data-mobile-sheet='search']
 }
 
 /* The tab names the sheet; the tray toggle and pin have nothing to do here. */
-body.mobile-shell[data-mobile-sheet='more'] :is(#command-dock, .lc-stage) #control-panel-toggle,
+body.mobile-shell[data-mobile-sheet='more']
+  :is(#command-dock, .lc-stage)
+  #control-panel-toggle,
 body.mobile-shell[data-mobile-sheet='more']
   :is(#command-dock, .lc-stage)
   #control-panel
@@ -434,7 +446,7 @@ body.mobile-shell[data-mobile-sheet]:not(.recording-mode):not(
   ):not(.ui-clean-view)
   #cesium-credits {
   bottom: calc(var(--mobile-sheet-cover, 0px) + 6px) !important;
-  z-index: 166;
+  z-index: var(--z-mobile-credit, 166);
 }
 
 /* The view switcher clears the tab bar and the voice bar, opposite the credit. */

@@ -197,7 +197,7 @@ export function terrainHeightsProxy(options = {}) {
         await fsp.mkdir(CACHE_DIR, { recursive: true });
         const obj = { version: 2, points: Object.fromEntries(mem.entries()) };
         // Write-then-rename so a kill mid-flush cannot truncate the cache.
-        const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+        const temp = `${CACHE_PATH}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
         await fsp.writeFile(temp, JSON.stringify(obj), 'utf8');
         await fsp.rename(temp, CACHE_PATH);
       } catch (err) {

@@ -310,6 +310,9 @@ export function createWorldAnnotationRenderer(viewer) {
   }
 
   function add(anno, options = {}) {
+    // The data source left the scene at destroy(): building entities into
+    // it would only pile up geometry nothing can ever show or release.
+    if (destroyed) return;
     const base = colorFor(anno);
     // Published to the mark BEFORE anything is added, and mutated in place as
     // each entity lands: a mid-add failure (bad geometry, lost context) must

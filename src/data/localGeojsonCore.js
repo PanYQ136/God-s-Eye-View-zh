@@ -617,6 +617,12 @@ export function createLocalGeoJsonLayer(
               });
 
               if (_destroyed) return;
+              // Disabled while the build was in flight: the parsed features
+              // are already cached, so bail before the scene add and the
+              // entity build — the next enable() rebuilds from the cache.
+              // A disable→enable that already re-armed `_enabled` falls
+              // through and shares this build (one fetch per dataset).
+              if (!_enabled) return;
               loaded.name = name;
               loaded.show = false;
               // Cesium's DataSourceCollection.add() returns a promise and only
@@ -781,8 +787,12 @@ export function createLocalGeoJsonLayer(
             }
 
             if (_destroyed) return;
-            // 2. Install native global click handler
-            if (!_clickHandler) {
+            // 2. Install native global click handler — only once a source
+            // actually landed. A failed load leaves `_dataSource` null and
+            // retries on the next enable(), which installs the handler
+            // then; creating one for an empty layer would just pick
+            // against nothing on every click.
+            if (!_clickHandler && _dataSource) {
               _clickHandler = screenSpaceEventHandlerFactory(
                 viewer.scene.canvas,
               );
@@ -1074,11 +1084,19 @@ export function createLocalGeoJsonLayer(
       disableLayer(viewer);
       removeEntityContextsForLayer(id);
       if (_clickHandler) {
-        _clickHandler.destroy();
+        try {
+          _clickHandler.destroy();
+        } catch {
+          /* canvas already torn down */
+        }
         _clickHandler = null;
       }
       if (_dataSource && viewer) {
-        viewer.dataSources.remove(_dataSource, true);
+        try {
+          viewer.dataSources.remove(_dataSource, true);
+        } catch {
+          /* scene already torn down */
+        }
       }
       _overlayPublisher.destroy();
       _dataSource = null;

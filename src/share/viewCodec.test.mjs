@@ -1338,3 +1338,50 @@ test('a layer option filed under a mirror layer is ignored', () => {
     { scope: 'layer-option', code: `${military}.${layerTokenNumber('m')}` },
   ]);
 });
+
+test('an overlong layer-option text is tolerated as unknown, not a refusal', () => {
+  const radio = LAYER_STATE_REGISTRY.find((entry) => entry.id === 'radio');
+  const layerNumber = layerTokenNumber(radio.token);
+  const bits = new Array(Math.floor(layerNumber / 8) + 1).fill(0);
+  bits[Math.floor(layerNumber / 8)] |= 1 << (layerNumber % 8);
+  const optionPayload = (key, text) => {
+    const blob = new WireWriter();
+    blob.varint(layerNumber).varint(key).varint(text.length);
+    blob.bytes.push(...[...text].map((char) => char.charCodeAt(0)));
+    const writer = new WireWriter();
+    writer.bytes.push(1);
+    writer.bytesField(10, bits);
+    writer.bytesField(11, blob.finish());
+    return hashOf(writer.finish());
+  };
+  const filter = optionSpecs('radio').find(
+    (candidate) => candidate.key === 'filter',
+  );
+  const filterKey = LAYER_STATE_TOKEN_ALPHABET.indexOf(filter.token) * 2 + 1;
+  // Longer than the radio codec accepts: the option falls back to its frozen
+  // absent meaning and is reported, instead of refusing the whole link.
+  const known = decodeOk(optionPayload(filterKey, `g-${'a'.repeat(300)}`));
+  assert.deepEqual(known.state.layerState.enabledLayerIds, ['radio']);
+  assert.equal(known.state.layerState.options.radio.filter, 'all');
+  assert.deepEqual(known.unknownFields, [
+    { scope: 'layer-option', code: `${layerNumber}.${filterKey >> 1}` },
+  ]);
+  // The same holds for an option token this decoder does not know.
+  const unknownKey = 35 * 2 + 1;
+  const unknown = decodeOk(optionPayload(unknownKey, 'a'.repeat(300)));
+  assert.deepEqual(unknown.unknownFields, [
+    { scope: 'layer-option', code: `${layerNumber}.35` },
+  ]);
+  // A length past the payload itself is still malformed.
+  const blob = new WireWriter();
+  blob.varint(layerNumber).varint(filterKey).varint(500);
+  blob.bytes.push(0x61, 0x61, 0x61);
+  const writer = new WireWriter();
+  writer.bytes.push(1);
+  writer.bytesField(10, bits);
+  writer.bytesField(11, blob.finish());
+  assert.deepEqual(decode(hashOf(writer.finish())), {
+    ok: false,
+    reason: 'truncated',
+  });
+});

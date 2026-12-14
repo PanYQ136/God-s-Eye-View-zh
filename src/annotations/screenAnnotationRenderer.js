@@ -87,6 +87,7 @@ export function createScreenAnnotationRenderer(
   const leaving = new Map(); // key -> a removed mark's record while it fades out
   const byKey = new Map(); // key -> record, live or fading
   const timers = new Set();
+  let destroyed = false;
   const owner = {};
   let published = '';
   // Only the renderer whose board the store shows may change or remove it.
@@ -167,6 +168,9 @@ export function createScreenAnnotationRenderer(
   }
 
   function add(anno) {
+    // Destroyed: the board is disconnected and postRender is gone, so a
+    // new record could never be shown or projected — only leaked.
+    if (destroyed) return;
     const c = color(anno);
     const group = { opacity: '0', display: '', entered: false };
     const parts = {};
@@ -318,6 +322,7 @@ export function createScreenAnnotationRenderer(
    * preserves element identity and prevents the old/new 320 ms fades from overlapping.
    */
   function update(anno, { empty = false } = {}) {
+    if (destroyed) return;
     const rec = records.get(anno.id);
     if (!rec) {
       if (!empty) add(anno);
@@ -820,6 +825,7 @@ export function createScreenAnnotationRenderer(
   }
 
   function destroy() {
+    destroyed = true;
     try {
       scene.postRender.removeEventListener(onPostRender);
     } catch {

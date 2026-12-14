@@ -72,6 +72,15 @@ export function createSequenceCones({
 
   /** Drawn cone billboards. */
   let cones = [];
+  /**
+   * Selection generation: every select, clear and destroy starts a new
+   * one, so a load that finishes late can tell it no longer owns the
+   * cones even if its abort was somehow not delivered. The abort signal
+   * stays the primary cancellation; this is the identity check behind it.
+   */
+  let generation = 0;
+  /** Destroyed: no load, render or collection until `ensureCollections`. */
+  let disposed = false;
 
   // The cones skip the depth test: hide the ones behind the globe.
   const horizon = createHorizonCull({
@@ -81,6 +90,9 @@ export function createSequenceCones({
   });
 
   function ensureCollections(viewer) {
+    // The provider's init path: a cones instance destroyed with its
+    // viewer may be initialised again on a new one.
+    disposed = false;
     if (state.sequence.collection) return;
     state.sequence.collection = new Cesium.BillboardCollection({
       scene: viewer.scene,
@@ -97,6 +109,7 @@ export function createSequenceCones({
   }
 
   function renderCones(images) {
+    if (disposed) return;
     const collection = state.sequence.collection;
     if (!collection) return;
     collection.removeAll();
@@ -137,7 +150,7 @@ export function createSequenceCones({
    * reloads a selected one (a provider that loads part of a sequence moved on).
    */
   async function select(sequenceId, { force = false } = {}) {
-    if (!sequenceId || !state.viewer) return;
+    if (disposed || !sequenceId || !state.viewer) return;
     // Already on screen, or already on its way.
     if (
       !force &&
@@ -145,6 +158,7 @@ export function createSequenceCones({
       (state.sequence.images.length || state.sequence.abort)
     )
       return;
+    const gen = ++generation;
     state.sequence.abort?.abort();
     state.sequence.selectedId = sequenceId;
     onHighlight(sequenceId);
@@ -162,12 +176,14 @@ export function createSequenceCones({
       const images = await loadImages(sequenceId, {
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      // Superseded, cleared or destroyed while loading: the late answer
+      // draws nothing and leaves the newer selection's state alone.
+      if (disposed || gen !== generation || controller.signal.aborted) return;
       state.sequence.images = images;
       renderCones(images);
       state.sequence.error = null;
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!disposed && gen === generation && !controller.signal.aborted) {
         // Nothing to show: drop the highlight, so a click asks again.
         onHighlight(null);
         state.sequence.selectedId = null;
@@ -184,6 +200,7 @@ export function createSequenceCones({
   }
 
   function clearSelection() {
+    generation += 1;
     state.sequence.abort?.abort();
     state.sequence.abort = null;
     if (state.sequence.selectedId) onHighlight(null);
@@ -198,22 +215,33 @@ export function createSequenceCones({
 
   /** Re-draw the current sequence's cones (after an imagery filter change). */
   function rerender() {
+    if (disposed) return;
     if (state.sequence.images.length) renderCones(state.sequence.images);
   }
 
   function setVisible(visible) {
+    if (disposed) return;
     if (state.sequence.collection) state.sequence.collection.show = visible;
     requestRender();
   }
 
   function destroy(viewer) {
+    disposed = true;
+    generation += 1;
     state.sequence.abort?.abort();
+    state.sequence.abort = null;
+    state.sequence.loading = false;
+    state.sequence.error = null;
     horizon.stop();
     cones = [];
     const collection = state.sequence.collection;
     if (collection) {
       sprites?.unregisterSpriteCollection?.(spriteId, collection);
-      viewer?.scene?.primitives?.remove(collection);
+      // Removing a primitive destroys it; when there is no scene to
+      // remove it from (or it was never added), destroy it directly so
+      // its billboard buffers and texture atlas do not outlive the layer.
+      const removed = viewer?.scene?.primitives?.remove(collection);
+      if (!removed && !collection.isDestroyed?.()) collection.destroy?.();
       state.sequence.collection = null;
     }
     state.sequence.images = [];

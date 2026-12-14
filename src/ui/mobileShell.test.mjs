@@ -643,7 +643,9 @@ test('the phone shell keeps the required attribution visible', () => {
     Number(
       /bottom: calc\(var\(--mobile-tab-space\) \+ (\d+)px\)/.exec(block)?.[1],
     );
-  const z = (block) => Number(/z-index: (\d+);/.exec(block)?.[1]);
+  // Literal or tokenised (var(--z-mobile-*, N)): the ordering is what matters.
+  const z = (block) =>
+    Number(/z-index: (?:var\(--[\w-]+, )?(\d+)\)?;/.exec(block)?.[1]);
   const idleCredit = rule(
     'body.mobile-shell:not(.recording-mode):not(.cockpit-mode):not(.ui-clean-view) #cesium-credits',
   );

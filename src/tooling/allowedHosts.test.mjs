@@ -37,6 +37,18 @@ test('rejects suffix and wildcard entries so every LAN hostname is explicit', ()
   ]);
 });
 
+test('configured names are lowercased, root-dot stripped and must be plain hostnames', () => {
+  assert.deepEqual(resolveAllowedHosts('Globe.LAN., globe.lan'), [
+    'localhost',
+    '127.0.0.1',
+    'globe.lan',
+  ]);
+  assert.deepEqual(
+    resolveAllowedHosts('[::1], globe.lan:4173, a..lan, my_box.lan'),
+    ['localhost', '127.0.0.1', 'my_box.lan'],
+  );
+});
+
 test('a Host is allowed by the same rule Vite applies', () => {
   const allowed = ['localhost', '127.0.0.1', 'globe.lan', '.corp.example'];
   for (const host of [
@@ -63,6 +75,63 @@ test('a Host is allowed by the same rule Vite applies', () => {
   ])
     assert.equal(isAllowedHost(host, allowed, ['office']), false, String(host));
   assert.equal(isAllowedHost('anything.example', true), true);
+});
+
+test('a malformed Host never rides on a name or address it resembles', () => {
+  const allowed = ['localhost', '127.0.0.1', 'globe.lan', '.corp.example'];
+  for (const host of [
+    // Garbage after the IPv6 bracket, and ports outside 1–65535.
+    '[::1]evil',
+    '[::1]:abc',
+    '[::1]:99999',
+    '[::1]:0',
+    '[::1]:4173:extra',
+    '[::1',
+    '[]',
+    '[127.0.0.1]:4173',
+    'globe.lan:abc',
+    'globe.lan:99999',
+    'globe.lan:',
+    'globe.lan:4173:extra',
+    ':4173',
+    '::1',
+    // Empty DNS labels and other non-hostnames.
+    'a..corp.example',
+    '.corp.example',
+    'corp.example..',
+    'globe .lan',
+    'globe.lan@evil.example',
+    'globe[.lan',
+    // IPv4 addresses in non-canonical spellings are not DNS names.
+    '0177.0.0.1',
+    '127.1',
+    '2130706433',
+    '0x7f000001',
+    '0x7f.0.0.1',
+    // Suffix matches stay on a label boundary.
+    'notcorp.example',
+    'corp.example.evil.example',
+  ])
+    assert.equal(isAllowedHost(host, allowed, ['office']), false, host);
+});
+
+test('the same host in another spelling is still the same host', () => {
+  const allowed = ['localhost', '127.0.0.1', 'globe.lan', '.corp.example'];
+  for (const host of [
+    'globe.lan.:4173',
+    'GLOBE.LAN',
+    'globe.lan:04173',
+    'localhost.',
+    '127.0.0.1.',
+    '[fe80::1]:4173',
+    '[::ffff:127.0.0.1]',
+    'a.b.corp.example',
+  ])
+    assert.equal(isAllowedHost(host, allowed, ['office']), true, host);
+  // Configured entries are matched case-insensitively too.
+  assert.equal(isAllowedHost('globe.lan:4173', ['Globe.LAN']), true);
+  assert.equal(isAllowedHost('x.corp.example', ['.CORP.EXAMPLE.']), true);
+  assert.equal(isAllowedHost('my_box.lan:4173', ['my_box.lan']), true);
 });
 
 test('the Host check is installed first on the dev and preview servers', () => {

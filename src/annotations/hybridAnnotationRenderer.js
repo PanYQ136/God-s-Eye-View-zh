@@ -28,8 +28,12 @@ export function createHybridAnnotationRenderer(
   const screen = createScreenAnnotationRenderer(viewer, screenOptions);
   // anno.id -> { worldProxy?, screenProxy? } — proxies own the sub-renderer state.
   const routed = new Map();
+  let destroyed = false;
 
   function add(anno, options = {}) {
+    // Both sub-renderers are torn down: routing a new mark would strand
+    // its entry with nothing able to draw or release it.
+    if (destroyed) return;
     const entry = {};
     // Route the entry FIRST, then fill it in. A sub-renderer throw (WebGL loss
     // mid-add) otherwise stranded whatever the earlier sub-renderer had already
@@ -90,6 +94,7 @@ export function createHybridAnnotationRenderer(
    * the centroid callout so there is no overlapping fade-out/fade-in pair.
    */
   function update(anno, options = {}) {
+    if (destroyed) return;
     const entry = routed.get(anno.id);
     if (!entry) {
       return add(anno, options);
@@ -279,6 +284,7 @@ export function createHybridAnnotationRenderer(
   }
 
   function destroy() {
+    destroyed = true;
     world.destroy();
     screen.destroy();
     routed.clear();

@@ -18,7 +18,9 @@ function captureRoutes() {
     ws: null,
     config: { logger: { info() {}, warn() {}, error() {} } },
   };
-  for (const p of localProviderPlugins().flatMap((x) => (Array.isArray(x) ? x : [x]))) {
+  for (const p of localProviderPlugins().flatMap((x) =>
+    Array.isArray(x) ? x : [x],
+  )) {
     if (typeof p?.configureServer === 'function') {
       try {
         p.configureServer(mock);
@@ -36,44 +38,155 @@ function captureRoutes() {
 function matchRoute(raw, routes) {
   for (const r of routes) {
     if (raw === r.path) return { r, rest: '/' };
-    if (raw.startsWith(r.path + '/')) return { r, rest: raw.slice(r.path.length) };
-    if (raw.startsWith(r.path + '?')) return { r, rest: raw.slice(r.path.length) };
+    if (raw.startsWith(r.path + '/'))
+      return { r, rest: raw.slice(r.path.length) };
+    if (raw.startsWith(r.path + '?'))
+      return { r, rest: raw.slice(r.path.length) };
   }
   return null;
 }
 
-const RELAY_URL = process.env.GEV_RELAY_URL || '';
 const RELAY_PATHS = (process.env.GEV_RELAY_PATHS || 'opensky')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
 
+/**
+ * The relay base, or '' when GEV_RELAY_URL is unset or unusable. Only the
+ * scheme is policed: the relay is the operator's own home box, reachable
+ * over a LAN/Tailscale address by design, so private hosts stay allowed —
+ * what must never happen is a non-HTTP scheme or a malformed base silently
+ * turning into a fetch target.
+ */
+const RELAY_URL = (() => {
+  const raw = (process.env.GEV_RELAY_URL || '').trim();
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    return raw.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+})();
+
+/** Relayed routes are read-only data feeds (OpenSky states); nothing else. */
+const RELAY_METHODS = new Set(['GET', 'HEAD']);
+/** Request headers that must never cross to the relay. */
+const RELAY_STRIP_REQUEST_HEADERS = new Set([
+  'host',
+  'connection',
+  'content-length',
+  'accept-encoding',
+  'authorization',
+  'cookie',
+  'x-api-key',
+  'proxy-authorization',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+]);
+/** Response headers that must never cross back from the relay. */
+const RELAY_SKIP_RESPONSE_HEADERS = new Set([
+  'transfer-encoding',
+  'content-length',
+  'content-encoding',
+  'connection',
+  'keep-alive',
+  'set-cookie',
+]);
+const RELAY_TIMEOUT_MS = 30_000;
+/** OpenSky all-states answers run to a few MB; 16 MiB bounds abuse, not use. */
+const RELAY_MAX_BYTES = 16 * 1024 * 1024;
+
+function sendRelayJson(res, status, payload) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+/** Read a relay response under a hard byte cap; null when it crosses it. */
+async function readRelayBody(r) {
+  const declared = Number(r.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > RELAY_MAX_BYTES) {
+    try {
+      await r.body?.cancel();
+    } catch {
+      /* no-op */
+    }
+    return null;
+  }
+  if (!r.body || typeof r.body.getReader !== 'function') {
+    const buf = Buffer.from(await r.arrayBuffer());
+    return buf.length > RELAY_MAX_BYTES ? null : buf;
+  }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > RELAY_MAX_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* already closed */
+        }
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /** Forward an /api request to the home relay (residential IP — OpenSky blocks AWS). */
 async function proxyToRelay(req, res, raw) {
-  const target = RELAY_URL.replace(/\/$/, '') + raw;
+  if (!RELAY_METHODS.has(req.method)) {
+    res.setHeader('Allow', 'GET, HEAD');
+    sendRelayJson(res, 405, { error: 'gev_relay_method_not_allowed' });
+    return;
+  }
+  const target = RELAY_URL + raw;
   const headers = {};
   for (const [k, v] of Object.entries(req.headers)) {
-    const lk = k.toLowerCase();
-    if (['host', 'connection', 'content-length', 'accept-encoding'].includes(lk)) continue;
+    if (RELAY_STRIP_REQUEST_HEADERS.has(k.toLowerCase())) continue;
     headers[k] = v;
   }
-  const init = { method: req.method, headers, redirect: 'manual' };
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    init.body = req;
-    init.duplex = 'half';
-  }
-  const r = await fetch(target, init);
-  res.statusCode = r.status;
-  const SKIP = new Set(['transfer-encoding', 'content-length', 'content-encoding', 'connection', 'keep-alive']);
-  r.headers.forEach((v, k) => {
-    if (SKIP.has(k.toLowerCase())) return;
-    try {
-      res.setHeader(k, v);
-    } catch {
-      /* ignore */
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RELAY_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    const r = await fetch(target, {
+      method: req.method,
+      headers,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    const buf = await readRelayBody(r);
+    if (buf === null) {
+      sendRelayJson(res, 502, { error: 'gev_relay_too_large' });
+      return;
     }
-  });
-  res.end(Buffer.from(await r.arrayBuffer()));
+    res.statusCode = r.status;
+    r.headers.forEach((v, k) => {
+      if (RELAY_SKIP_RESPONSE_HEADERS.has(k.toLowerCase())) return;
+      try {
+        res.setHeader(k, v);
+      } catch {
+        /* ignore */
+      }
+    });
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(buf);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default async function handler(req, res) {
@@ -84,12 +197,14 @@ export default async function handler(req, res) {
     try {
       return await proxyToRelay(req, res, raw);
     } catch (e) {
+      // Detail stays in the function log; the client gets a fixed code so
+      // upstream URLs and internal errors are not an oracle for probing.
       console.warn('[gev-vercel] relay failed:', e?.message || e);
       if (!res.headersSent) {
         res.statusCode = 502;
         res.setHeader('Content-Type', 'application/json');
       }
-      res.end(JSON.stringify({ error: 'gev_relay_error', message: e?.message || String(e) }));
+      res.end(JSON.stringify({ error: 'gev_relay_error' }));
       return;
     }
   }
@@ -98,7 +213,7 @@ export default async function handler(req, res) {
   if (!hit) {
     res.statusCode = 404;
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ error: 'gev_api_not_found', path: raw, routes: routes.map((x) => x.path) }));
+    res.end(JSON.stringify({ error: 'gev_api_not_found', path: raw }));
     return;
   }
   req.originalUrl = raw;
@@ -111,6 +226,6 @@ export default async function handler(req, res) {
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/json');
     }
-    res.end(JSON.stringify({ error: 'gev_api_handler_error', message: e?.message || String(e) }));
+    res.end(JSON.stringify({ error: 'gev_api_handler_error' }));
   }
 }

@@ -26,6 +26,107 @@ test('the card anchors at the centroid of the largest polygon', () => {
   assert.ok(Math.abs(anchor.lat - 38.9) < 1e-9);
 });
 
+test('an unclosed ring anchors on all its vertices, not all but the last', () => {
+  const open = square.slice(0, -1);
+  const anchor = droneAirspaceAnchorDegrees([[open]]);
+  assert.ok(Math.abs(anchor.lon - -77.1) < 1e-9);
+  assert.ok(Math.abs(anchor.lat - 38.9) < 1e-9);
+});
+
+test('empty, degenerate and non-finite rings anchor nothing instead of NaN', () => {
+  const samePoint = [
+    [-77, 38.9],
+    [-77, 38.9],
+    [-77, 38.9],
+    [-77, 38.9],
+  ];
+  const collinear = [
+    [-77.2, 38.9],
+    [-77.1, 38.9],
+    [-77.0, 38.9],
+    [-77.2, 38.9],
+  ];
+  const cases = [
+    null,
+    undefined,
+    'not polygons',
+    [],
+    [[]],
+    [[[]]],
+    [[[[-77, 38.9]]]],
+    [[samePoint]],
+    [[collinear]],
+    [
+      [
+        [
+          [-77.2, 38.8],
+          [NaN, 38.8],
+          [-77.0, 39.0],
+          [-77.2, 38.8],
+        ],
+      ],
+    ],
+    [
+      [
+        [
+          [-77.2, 38.8],
+          [null, 38.8],
+          [-77.0, 39.0],
+          [-77.2, 38.8],
+        ],
+      ],
+    ],
+    [
+      [
+        [
+          [-77.2, 38.8],
+          [-77.0, Infinity],
+          [-77.0, 39.0],
+          [-77.2, 38.8],
+        ],
+      ],
+    ],
+    [
+      [
+        [
+          [-277.2, 38.8],
+          [-77.0, 38.8],
+          [-77.0, 39.0],
+          [-277.2, 38.8],
+        ],
+      ],
+    ],
+  ];
+  for (const polygons of cases)
+    assert.equal(
+      droneAirspaceAnchorDegrees(polygons),
+      null,
+      JSON.stringify(polygons),
+    );
+});
+
+test('a usable polygon anchors the card even beside a degenerate one', () => {
+  const degenerate = [
+    [-76, 38],
+    [-76, 38],
+    [-76, 38],
+    [-76, 38],
+  ];
+  const anchor = droneAirspaceAnchorDegrees([
+    [degenerate],
+    [square],
+    [
+      [
+        [-77.2, 38.8],
+        [NaN, 39],
+        [-77, 39],
+      ],
+    ],
+  ]);
+  assert.ok(Math.abs(anchor.lon - -77.1) < 1e-9);
+  assert.ok(Math.abs(anchor.lat - 38.9) < 1e-9);
+});
+
 test('a prohibited zone card names the type, altitudes and the disclaimer', () => {
   const card = buildDroneAirspaceCard({
     stableId: '310',

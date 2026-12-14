@@ -742,6 +742,54 @@ test('switching off clears the cones and forgets a pending line click', async (t
   assert.equal(env.source.calls.nearest.at(-1).collections, null);
 });
 
+test('destroy lets the decoded tiles go and starts no cone load afterwards', async (t) => {
+  const env = coverageSetup(t, { sequences: [line('a')] });
+  const asked = [];
+  const getTile = env.source.getTile;
+  env.source.getTile = (tile, options) => {
+    asked.push(`${tile.z}/${tile.x}/${tile.y}`);
+    return getTile(tile, options);
+  };
+  env.instance.activate(env.viewer);
+  assert.ok(await until(() => env.instance.coverageStats().count === 1));
+  const beforeDestroy = asked.length;
+  assert.ok(beforeDestroy > 0);
+  // Destroyed directly, without a deactivate first: the tile cache must
+  // still go, so a later activation reads the tile again.
+  env.instance.destroy(env.viewer);
+  env.instance.activate(env.viewer);
+  assert.ok(await until(() => env.instance.coverageStats().count === 1));
+  assert.ok(asked.length > beforeDestroy, 'the tile was read again');
+  // And no cone load starts for the destroyed provider.
+  const z15Before = asked.filter((key) => key.startsWith('15/')).length;
+  await env.instance.selectSequence('a');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(env.instance.sequenceStats().selectedId, null);
+  assert.equal(
+    asked.filter((key) => key.startsWith('15/')).length,
+    z15Before,
+    'no picture tile was asked for',
+  );
+});
+
+test('destroy stops a picture lookup nobody will show', async () => {
+  const items = sequence('s', 3);
+  const env = await mounted({ items });
+  const held = holdLookup(env.source, 's-0');
+  const opening = env.instance.viewer.open('s-0');
+  opening.catch(() => {});
+  assert.ok(await until(() => held.release !== null));
+  assert.equal(held.signals[0].signal.aborted, false);
+  env.instance.destroy();
+  assert.equal(
+    held.signals[0].signal.aborted,
+    true,
+    'the in-flight lookup was aborted',
+  );
+  held.release();
+  await opening.catch(() => {});
+});
+
 test('lines in view that the filter hides all of say so, not that there is nothing here', async (t) => {
   const env = coverageSetup(t, {
     filter: { pano: 'pano', sinceMs: null },

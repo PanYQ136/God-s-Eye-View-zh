@@ -142,7 +142,7 @@ export function earthquakesProxy() {
       // Write-then-rename so a kill mid-write cannot leave truncated JSON
       // that the next boot would have to discard.
       const target = cachePathFor(entry.feed);
-      const temp = `${target}.${process.pid}.tmp`;
+      const temp = `${target}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
       await fsp.writeFile(temp, JSON.stringify(entry), 'utf8');
       await fsp.rename(temp, target);
     } catch {

@@ -74,9 +74,11 @@ test('toGeminiSchema drops unsupported keywords and expresses unions as anyOf', 
     required: ['a'],
   });
   assert.equal('additionalProperties' in out, false);
-  assert.deepEqual(out.properties.a, { anyOf: [{ type: 'string' }, { type: 'number' }] });
-  assert.deepEqual(out.properties.b.anyOf.map((s) => s.type), ['string', 'number', 'boolean']);
-  assert.deepEqual(out.properties.c, { type: 'array', items: { type: 'string', enum: ['x'] }, minItems: 1 });
+  // Gemini's Schema type is an uppercase enum; lowercase is rejected.
+  assert.equal(out.type, 'OBJECT');
+  assert.deepEqual(out.properties.a, { anyOf: [{ type: 'STRING' }, { type: 'NUMBER' }] });
+  assert.deepEqual(out.properties.b.anyOf.map((s) => s.type), ['STRING', 'NUMBER', 'BOOLEAN']);
+  assert.deepEqual(out.properties.c, { type: 'ARRAY', items: { type: 'STRING', enum: ['x'] }, minItems: 1 });
   assert.deepEqual(out.required, ['a']);
 });
 
@@ -93,8 +95,8 @@ test('referent-only tracking keeps object alternatives in Gemini OpenAPI mode', 
       required: branch.required,
     })),
     [
-      { type: 'object', required: ['query'] },
-      { type: 'object', required: ['referent'] },
+      { type: 'OBJECT', required: ['query'] },
+      { type: 'OBJECT', required: ['referent'] },
     ],
   );
   assert.equal(track.parameters.properties.query.pattern, '\\S');
@@ -102,6 +104,38 @@ test('referent-only tracking keeps object alternatives in Gemini OpenAPI mode', 
     track.parameters.properties.referent.enum,
     [-1, 1, 2, 3, 4, 5],
   );
+});
+
+test('toGeminiSchema folds allOf, drops not, and maps null to nullable', () => {
+  const out = toGeminiSchema({
+    type: 'object',
+    properties: {
+      a: { type: ['string', 'null'] },
+      b: { type: 'integer', not: { const: 0 } },
+      c: { const: 'fixed' },
+    },
+    allOf: [
+      { type: 'object', properties: { d: { type: 'boolean' } }, required: ['d'] },
+      { required: ['a'] },
+    ],
+    required: ['b'],
+  });
+  assert.deepEqual(out.properties.a, { nullable: true, type: 'STRING' });
+  assert.deepEqual(out.properties.b, { type: 'INTEGER' });
+  assert.deepEqual(out.properties.c, { enum: ['fixed'] });
+  assert.deepEqual(out.properties.d, { type: 'BOOLEAN' });
+  assert.deepEqual(out.required, ['b', 'd', 'a']);
+  assert.equal('allOf' in out, false);
+  assert.equal(JSON.stringify(out).includes('"not"'), false);
+  // Nested combinators recurse too.
+  const nested = toGeminiSchema({
+    type: 'array',
+    items: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+  });
+  assert.deepEqual(nested, {
+    type: 'ARRAY',
+    items: { anyOf: [{ type: 'STRING' }, { type: 'NUMBER' }] },
+  });
 });
 
 test('toGeminiDeclarations: jsonSchema mode is verbatim; openapi mode omits empty parameter objects', () => {

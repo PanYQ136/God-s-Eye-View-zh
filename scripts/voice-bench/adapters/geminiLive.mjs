@@ -54,9 +54,17 @@ export function createGeminiLiveAdapter({ model, schemaMode = 'jsonSchema', turn
         let cur = null;
         let closed = false;
         const send = (o) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
+        // The per-turn timer only starts at setupComplete; without a setup
+        // deadline a socket that connects but never completes setup hangs
+        // the whole bench instead of failing one dialogue.
+        const setupTimer = setTimeout(
+          () => shutdown(`setup timeout after ${turnTimeoutMs} ms`),
+          turnTimeoutMs,
+        );
         const shutdown = (error) => {
           if (closed) return;
           closed = true;
+          clearTimeout(setupTimer);
           if (cur) {
             clearTimeout(cur.timer);
             clearTimeout(cur.idle);
@@ -118,6 +126,7 @@ export function createGeminiLiveAdapter({ model, schemaMode = 'jsonSchema', turn
           try { m = JSON.parse(raw.toString()); } catch { return; }
           if (m.setupComplete) {
             if (setupMs === null) {
+              clearTimeout(setupTimer);
               setupMs = Date.now() - tSetup;
               startTurn(0);
             }

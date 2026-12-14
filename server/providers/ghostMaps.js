@@ -317,7 +317,7 @@ export function createGhostMapsWatcher({
           await readResponseBytesCapped(response, GHOSTMAPS_MAX_FILE_BYTES),
         );
         await fsp.mkdir(path.dirname(target), { recursive: true });
-        const temp = `${target}.${process.pid}.tmp`;
+        const temp = `${target}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
         await fsp.writeFile(temp, bytes);
         await fsp.rename(temp, target);
         await pruneFiles();

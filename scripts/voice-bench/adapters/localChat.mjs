@@ -18,6 +18,41 @@ import { realtimeInstructions, GEV_REALTIME_TOOLS } from '../productionConfig.mj
 import { toChatTools } from '../toolFormats.mjs';
 
 const MAX_CONTINUATIONS = 4;
+const MAX_FETCH_ATTEMPTS = 3;
+
+/**
+ * POST with a bounded retry for failures that happen BEFORE any response
+ * body is consumed (network error, HTTP 429/5xx): a transient blip must not
+ * be scored as a tool-calling failure. Once streaming starts there is no
+ * retry — replaying a partially streamed turn would corrupt its timings.
+ * Every attempt stays inside the turn deadline; an abort is never retried.
+ */
+async function fetchWithRetry(url, init, deadline) {
+  let lastError = null;
+  for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      const backoff = Math.min(500 * 2 ** (attempt - 1), Math.max(0, deadline - Date.now()));
+      if (backoff <= 0) break;
+      await new Promise((r) => setTimeout(r, backoff));
+    }
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt < MAX_FETCH_ATTEMPTS - 1) {
+        await res.text().catch(() => {});
+        lastError = new Error(`HTTP ${res.status}`);
+        continue;
+      }
+      return res;
+    } catch (e) {
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
+      lastError = e;
+    }
+  }
+  throw lastError || new Error('fetch failed');
+}
 
 function emptyResult() {
   return {
@@ -101,15 +136,14 @@ async function runChatDialogue({ turns, onCall, request, turnTimeoutMs, contexts
 export function createOpenAiChatAdapter({ model, baseUrl, temperature = 0.8, extraBody = {}, turnTimeoutMs = 180_000, apiKey = 'local' }) {
   const tools = toChatTools(GEV_REALTIME_TOOLS);
   const request = async (messages, r, t0, first, deadline) => {
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    const res = await fetchWithRetry(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
-      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         model, messages, tools, tool_choice: 'auto', temperature, stream: true,
         stream_options: { include_usage: true }, ...extraBody,
       }),
-    });
+    }, deadline);
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
     const tStart = Date.now();
     let tFirst = null;
@@ -196,12 +230,11 @@ export function createOllamaAdapter({ model, baseUrl = 'http://localhost:11434',
     });
     const body = { model, messages: wireMessages, tools, stream: true, keep_alive: keepAlive, options: { temperature, num_ctx: numCtx } };
     if (thinkParam !== null) body.think = thinkParam;
-    const res = await fetch(`${baseUrl}/api/chat`, {
+    const res = await fetchWithRetry(`${baseUrl}/api/chat`, {
       method: 'POST',
-      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    });
+    }, deadline);
     if (!res.ok) {
       const errText = await res.text();
       if (/does not support thinking/i.test(errText) && thinkParam !== null) {

@@ -61,7 +61,7 @@ export function adsbdbProxy() {
       try {
         await fsp.mkdir(path.dirname(CACHE_PATH), { recursive: true });
         // Write-then-rename so a kill mid-flush cannot truncate the cache.
-        const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+        const temp = `${CACHE_PATH}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
         await fsp.writeFile(temp, JSON.stringify(cache), 'utf8');
         await fsp.rename(temp, CACHE_PATH);
       } catch {

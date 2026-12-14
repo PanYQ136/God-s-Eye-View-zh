@@ -202,7 +202,7 @@ export function firmsProxy() {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
       // Write-then-rename so a kill mid-write cannot leave truncated JSON
       // that the next boot would have to discard.
-      const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+      const temp = `${CACHE_PATH}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
       await fsp.writeFile(temp, JSON.stringify(entry), 'utf8');
       await fsp.rename(temp, CACHE_PATH);
     } catch (err) {
