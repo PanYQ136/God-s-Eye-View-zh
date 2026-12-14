@@ -360,7 +360,7 @@ const findPick = (page, prefix, { box = null, step = 3 } = {}) =>
       };
       for (let py = y; py < y + h; py += stride)
         for (let px = x; px < x + w; px += stride) {
-          const id = scene.pick({ x: px, y: py })?.id;
+          const id = scene.pick({ x: px, y: py }, 9, 9)?.id;
           if (typeof id === 'string' && id.startsWith(want))
             return {
               x: rect.left + px,
@@ -431,7 +431,11 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
                 const py = Math.round(at.y + dy);
                 if (px < 0 || py < 0 || px >= rect.width || py >= rect.height)
                   continue;
-                const id = scene.pick({ x: px, y: py })?.id;
+                // Pick exactly like the app's click handler: a tolerance
+                // window (CLICK_PICK_WINDOW_PX), not a single pixel — a
+                // 1px ground line rarely owns the exact projected pixel.
+                const picked = scene.pick({ x: px, y: py }, 9, 9);
+                const id = picked?.id;
                 if (typeof id === 'string') seen.add(id);
                 if (typeof id === 'string' && id.startsWith(want))
                   return {
