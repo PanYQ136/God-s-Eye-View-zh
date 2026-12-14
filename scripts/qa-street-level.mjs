@@ -399,7 +399,11 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
         const offsets = [0, 4, -4, 8, -8, 14, -14, 22, -22];
         for (const f of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
           const lat = line.south + (line.north - line.south) * f;
-          const at = window.Cesium.SceneTransforms.wgs84ToWindowCoordinates(
+          const project =
+            window.Cesium.SceneTransforms.worldToWindowCoordinates ||
+            window.Cesium.SceneTransforms.wgs84ToWindowCoordinates;
+          const at = project.call(
+            window.Cesium.SceneTransforms,
             scene,
             window.Cesium.Cartesian3.fromDegrees(line.lon, lat, 0),
           );
