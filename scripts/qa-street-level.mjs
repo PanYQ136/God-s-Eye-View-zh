@@ -358,9 +358,20 @@ const findPick = (page, prefix, { box = null, step = 3 } = {}) =>
         w: rect.width,
         h: 1,
       };
+      // Resolve the pick id the way the app does (pickRegistry): the
+      // instance id may surface on the primitive or nested on the id.
+      const resolveId = (picked) => {
+        const unwrap = (v) =>
+          typeof v === 'string'
+            ? v
+            : v && typeof v === 'object' && typeof v.id === 'string'
+              ? v.id
+              : null;
+        return unwrap(picked?.id) ?? unwrap(picked?.primitive?.id);
+      };
       for (let py = y; py < y + h; py += stride)
         for (let px = x; px < x + w; px += stride) {
-          const id = scene.pick({ x: px, y: py }, 9, 9)?.id;
+          const id = resolveId(scene.pick({ x: px, y: py }, 9, 9));
           if (typeof id === 'string' && id.startsWith(want))
             return {
               x: rect.left + px,
@@ -517,11 +528,75 @@ async function findPickUntil(
   { timeout = 30_000, box = null, step } = {},
 ) {
   const deadline = Date.now() + timeout;
+  const clickFallbackAt = Date.now() + Math.min(10_000, timeout / 3);
   for (;;) {
     const hit = await findPick(page, prefix, { box, step });
-    if (hit || Date.now() >= deadline) return hit;
+    if (hit) return hit;
+    if (Date.now() >= deadline) return null;
+    // The pick pass can stay empty for draped lines on a software GPU
+    // while the app's own click path still selects (seen with the
+    // Mapillary fixture line): click scan points for real and watch the
+    // selection/photo state.
+    if (Date.now() >= clickFallbackAt) {
+      const clicked = await clickScanForSelection(page, prefix, deadline);
+      if (clicked) return clicked;
+      if (Date.now() >= deadline) return null;
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
+}
+
+/**
+ * Click along the view's centre row/column, then a coarse grid, until the
+ * click selects a sequence or opens a photo; returns the click point and
+ * the selected id in pick-id form, or null at the deadline.
+ */
+async function clickScanForSelection(page, prefix, deadline) {
+  const rect = await page.evaluate(() => {
+    const r = window.__godsEyeView.viewer.scene.canvas.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  });
+  const points = [];
+  const midY = Math.round(rect.height * 0.45);
+  const midX = Math.round(rect.width / 2);
+  for (let x = 40; x < rect.width - 40; x += 16) points.push([x, midY]);
+  for (let y = 40; y < rect.height - 40; y += 16) points.push([midX, y]);
+  for (let y = 60; y < rect.height - 40; y += 64)
+    for (let x = 60; x < rect.width - 40; x += 64) points.push([x, y]);
+  for (const [px, py] of points) {
+    if (Date.now() >= deadline) return null;
+    await page.mouse.click(rect.left + px, rect.top + py);
+    const state = await page
+      .waitForFunction(
+        () => {
+          const u = window.__godsEyeView.dataManager.layers
+            .get('street-level')
+            .module.getUIState();
+          return u.sequence.selectedId || u.street.imageId
+            ? {
+                selectedId: u.sequence.selectedId,
+                imageId: u.street.imageId,
+              }
+            : false;
+        },
+        { timeout: 250, polling: 50 },
+      )
+      .then((handle) => handle.jsonValue())
+      .catch(() => null);
+    if (state?.selectedId || state?.imageId) {
+      const id = prefix.includes(':img:')
+        ? `${prefix}${state.imageId ?? state.selectedId}`
+        : `${prefix}${state.selectedId ?? state.imageId}`;
+      return {
+        x: rect.left + px,
+        y: rect.top + py,
+        local: { x: px, y: py },
+        id,
+        viaClick: true,
+      };
+    }
+  }
+  return null;
 }
 
 /** Park the camera at `at`; a late startup flight can move it. */
@@ -645,7 +720,10 @@ async function main() {
                 return { x: Math.round(width * 0.3), y: 0, w: 1, h: height };
               })
             : null;
-        const line = await findPickUntil(page, linePrefix, { box: area });
+        const line = await findPickUntil(page, linePrefix, {
+          box: area,
+          timeout: 120_000,
+        });
         if (!line && !fixtures) return skipped(`no ${name} line in view`);
         assert.ok(line, `a ${name} line in view`);
         await page.mouse.click(line.x, line.y);
