@@ -521,6 +521,19 @@ function cssDeclarationsFor(css, selector) {
     }
     match = rulePattern.exec(withoutComments);
   }
+  // The shipped stylesheet tokenizes z-index (var(--z-panel, 100)); resolve
+  // var() references against the stylesheet's own custom properties so
+  // stacking reads stay numeric instead of NaN.
+  const tokens = {};
+  for (const token of withoutComments.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g))
+    tokens[token[1]] = token[2].trim();
+  const resolve = (value, depth = 0) => {
+    const reference = /^var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)$/.exec(value);
+    if (!reference || depth > 8) return value;
+    return resolve(tokens[reference[1]] ?? reference[2]?.trim() ?? value, depth + 1);
+  };
+  for (const [name, value] of Object.entries(declarations))
+    declarations[name] = resolve(value);
   return declarations;
 }
 

@@ -398,7 +398,13 @@ async function main() {
   const { default: puppeteer } = await import('puppeteer');
   const args = process.argv.slice(2);
   const urlIndex = args.indexOf('--url');
-  const url = urlIndex >= 0 ? args[urlIndex + 1] : 'http://localhost:4173';
+  const rawUrl = urlIndex >= 0 ? args[urlIndex + 1] : 'http://localhost:4173';
+  // Pin the UI locale: the gate asserts English status text (ON, OFF,
+  // KEY REQUIRED...), and the app otherwise follows the browser's
+  // languages, which differ between a dev machine and CI.
+  const url = rawUrl.includes('lang=')
+    ? rawUrl
+    : rawUrl.replace(/(#|$)/, '?lang=en$1');
   const fixtures = args.includes('--fixtures');
   const strict = args.includes('--strict');
   const browser = await puppeteer.launch({
