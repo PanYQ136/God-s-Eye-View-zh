@@ -393,19 +393,30 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
   const deadline = Date.now() + timeout;
   let diag = null;
   for (;;) {
-    const hit = await page.evaluate(
+    // Project known points on the line and probe the pick pass there. The
+    // draped line sits on terrain+geoid, tens of metres from the ellipsoid:
+    // project at the globe's own height where it has one, and at 0.
+    const probe = await page.evaluate(
       (want, line) => {
         const { scene } = window.__godsEyeView.viewer;
         const rect = scene.canvas.getBoundingClientRect();
-        // The draped line sits on terrain+geoid, tens of metres from the
-        // ellipsoid: project at the globe's own height where it has one,
-        // and spiral wide enough to cover the residual offset.
-        const offsets = [0, 6, -6, 14, -14, 26, -26, 42, -42, 64, -64, 90, -90];
         const project =
           window.Cesium.SceneTransforms.worldToWindowCoordinates ||
           window.Cesium.SceneTransforms.wgs84ToWindowCoordinates;
-        const seen = new Set();
+        const shape = (picked) =>
+          picked
+            ? {
+                idType: typeof picked.id,
+                id: typeof picked.id === 'string' ? picked.id : null,
+                primitive: picked.primitive?.constructor?.name ?? null,
+                primitiveId:
+                  typeof picked.primitive?.id === 'string'
+                    ? picked.primitive.id
+                    : null,
+              }
+            : null;
         const projections = [];
+        const probes = [];
         for (const f of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
           const lat = line.south + (line.north - line.south) * f;
           const carto = window.Cesium.Cartographic.fromDegrees(line.lon, lat);
@@ -419,45 +430,83 @@ async function findPhotoLinePick(page, prefix, { timeout = 120_000 } = {}) {
               window.Cesium.Cartesian3.fromDegrees(line.lon, lat, height),
             );
             if (!at) continue;
-            projections.push({
-              lat,
-              height,
-              x: Math.round(at.x),
-              y: Math.round(at.y),
-            });
-            for (const dy of offsets)
-              for (const dx of offsets) {
-                const px = Math.round(at.x + dx);
-                const py = Math.round(at.y + dy);
-                if (px < 0 || py < 0 || px >= rect.width || py >= rect.height)
-                  continue;
-                // Pick exactly like the app's click handler: a tolerance
-                // window (CLICK_PICK_WINDOW_PX), not a single pixel — a
-                // 1px ground line rarely owns the exact projected pixel.
-                const picked = scene.pick({ x: px, y: py }, 9, 9);
-                const id = picked?.id;
-                if (typeof id === 'string') seen.add(id);
-                if (typeof id === 'string' && id.startsWith(want))
-                  return {
+            const px = Math.round(at.x);
+            const py = Math.round(at.y);
+            projections.push({ lat, height, x: px, y: py });
+            if (probes.length < 6) {
+              const picked = scene.pick({ x: px, y: py }, 9, 9);
+              const drilled = scene.drillPick({ x: px, y: py }, 9, 9);
+              probes.push({
+                x: px,
+                y: py,
+                pick: shape(picked),
+                drill: (drilled ?? []).slice(0, 4).map(shape),
+              });
+              if (typeof picked?.id === 'string' && picked.id.startsWith(want))
+                return {
+                  hit: {
                     x: rect.left + px,
                     y: rect.top + py,
                     local: { x: px, y: py },
-                    id,
-                  };
-              }
+                    id: picked.id,
+                  },
+                };
+            }
           }
         }
-        return { diag: { projections, seen: [...seen].slice(0, 12) } };
+        return {
+          diag: {
+            projections,
+            probes,
+            rect: { left: rect.left, top: rect.top },
+          },
+        };
       },
       prefix,
       PHOTO_LINE,
     );
-    if (hit?.id) return hit;
-    diag = hit?.diag ?? diag;
-    if (Date.now() >= deadline)
+    if (probe?.hit) return probe.hit;
+    diag = probe?.diag ?? diag;
+    // The pick pass can stay empty for a draped line on a software GPU
+    // while the app's own click path still selects: click the projected
+    // points for real (with a small spiral) and watch the selection.
+    const points = diag?.projections ?? [];
+    const offsets = [0, 6, -6, 14, -14, 26, -26, 42, -42, 64, -64, 90, -90];
+    outer: for (const point of points) {
+      for (const dy of offsets) {
+        for (const dx of offsets) {
+          if (Date.now() >= deadline) break outer;
+          const x = diag.rect.left + point.x + dx;
+          const y = diag.rect.top + point.y + dy;
+          await page.mouse.click(x, y);
+          const selected = await page
+            .waitForFunction(
+              (wantId) =>
+                window.__godsEyeView.dataManager.layers
+                  .get('street-level')
+                  .module.getUIState().sequence.selectedId === wantId,
+              { timeout: 400, polling: 50 },
+              PHOTO_SEQUENCE_ID,
+            )
+            .then(() => true)
+            .catch(() => false);
+          if (selected)
+            return {
+              x,
+              y,
+              local: { x: point.x + dx, y: point.y + dy },
+              id: prefix,
+              viaClick: true,
+            };
+        }
+      }
+    }
+    if (Date.now() >= deadline) {
+      const ui = await getUI(page).catch(() => null);
       throw new Error(
-        `photo line never picked; last scan ${JSON.stringify(diag)}`,
+        `photo line never picked; last scan ${JSON.stringify(diag)} selectedId=${ui?.sequence?.selectedId ?? null}`,
       );
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }
