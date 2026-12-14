@@ -13,6 +13,30 @@
  */
 
 import { sendJson } from './send-json.js';
+import { admitSameSite } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseJsonCapped } from './common/http.js';
+
+// A global OpenSky states payload is a few MB; 32 MiB is a hard bound.
+const UPSTREAM_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _miniFlightsRateLimiter;
+
+/**
+ * Per-IP throttle (GEV_RATELIMIT_MINI_FLIGHTS_PER_MIN). The channels are
+ * keyless but quota-limited per server IP (OpenSky anonymous especially),
+ * so the endpoint is throttled like a cost route. On by default; 0 disables.
+ */
+function miniFlightsRateLimiter() {
+  if (_miniFlightsRateLimiter === undefined)
+    _miniFlightsRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_MINI_FLIGHTS_PER_MIN,
+      120,
+    );
+  return _miniFlightsRateLimiter;
+}
 
 const CHANNEL_COOLDOWN = 30 * 1000; // 90s 太长：上游抖一下就整整一分半没有数据
 const CACHE_TTL_MS = 20 * 1000;
@@ -51,7 +75,14 @@ async function getJson(url, timeoutMs) {
       },
     });
     if (!r.ok) return { ok: false, status: r.status };
-    return { ok: true, data: await r.json() };
+    return {
+      ok: true,
+      data: await readResponseJsonCapped(
+        r,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        ac.signal,
+      ),
+    };
   } catch (err) {
     return { ok: false, status: 0, error: String((err && err.message) || err) };
   } finally {
@@ -130,6 +161,21 @@ function fromAdsbLol(d, limit) {
 
 export function miniFlightsProxy() {
   const handler = async (req, res) => {
+    // Refuse cross-site browser shapes and throttle per IP: the upstream
+    // channels meter this server's IP, so an open relay burns their quota.
+    // The mini-program client is a non-browser LAN caller and passes.
+    if (admitSameSite(req, res)) return;
+    const limiter = miniFlightsRateLimiter();
+    if (limiter && !limiter(clientKey(req))) {
+      sendJson(
+        req,
+        res,
+        429,
+        { error: 'Rate limit exceeded' },
+        { 'Retry-After': '5', 'Cache-Control': 'no-store' },
+      );
+      return;
+    }
     const url = new URL(req.url, 'http://localhost');
     const bbox = parseBbox(url.searchParams.get('bbox'));
     const limit = clampLimit(url.searchParams.get('limit'));

@@ -16,6 +16,11 @@ import {
 } from './cctv/constants.js';
 import { sanitizeCctvRangeHeader } from './cctv/range.js';
 import { admitSameSiteKeyless } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseBytesCapped } from './common/http.js';
+
+/** Street View frames are 960x540 JPEGs; 4 MiB is a hard bound. */
+const STREET_VIEW_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 import { PROXY_SIGNALS } from '../../src/localRequestGate.mjs';
 import { createHlsPuller } from './cctv/stream.js';
 import { googleServerApiKey } from './places/google-key.js';
@@ -43,6 +48,22 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
   const HEALTH_MAX_ENTRIES = CCTV_MAX_SOURCES_CEILING;
   /** Live HLS strategies (see ./cctv/stream.js). Shared across dev and preview. */
   const puller = createHlsPuller();
+
+  // Per-IP throttle for /frame (GEV_RATELIMIT_CCTV_FRAME_PER_MIN), built
+  // lazily after the standalone environment has loaded. undefined = not
+  // built yet; null = the explicit 0 opt-out; fn = active limiter. The
+  // frame route drives upstream snapshot fetches and can spend the Google
+  // Street View key, so it is throttled like the other cost routes; 120/min
+  // sits far above the panel's per-camera polling.
+  let _frameRateLimiter;
+  const frameRateLimiter = () => {
+    if (_frameRateLimiter === undefined)
+      _frameRateLimiter = makeCostRateLimiter(
+        process.env.GEV_RATELIMIT_CCTV_FRAME_PER_MIN,
+        120,
+      );
+    return _frameRateLimiter;
+  };
 
   /** Update the health entry for a camera, evicting the oldest entry if at capacity. */
   const setHealth = (cameraId, patch) => {
@@ -128,7 +149,9 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
 
       return {
         ok: true,
-        body: Buffer.from(await svResp.arrayBuffer()),
+        body: Buffer.from(
+          await readResponseBytesCapped(svResp, STREET_VIEW_MAX_RESPONSE_BYTES),
+        ),
         contentType: svType,
       };
     } catch {
@@ -503,19 +526,39 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
           return;
         }
 
+        // Throttle before any upstream work: a frame request can spend the
+        // Street View key below.
+        const limiter = frameRateLimiter();
+        if (limiter && !limiter(clientKey(req))) {
+          res.writeHead(429, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Retry-After': '5',
+          });
+          res.end(JSON.stringify({ error: 'Rate limit exceeded' }));
+          return;
+        }
+
         const cameraId =
           decodeURIComponent(url.pathname.replace('/frame/', '').trim()) ||
           'camera';
         const source = sourceById.get(cameraId);
         const label = url.searchParams.get('label') || source?.name || cameraId;
         const city = url.searchParams.get('city') || source?.city || '';
-        const lat = Number(url.searchParams.get('lat') || source?.lat);
-        const lon = Number(url.searchParams.get('lon') || source?.lon);
-        const heading = Number(
-          url.searchParams.get('heading') || source?.headingDeg,
-        );
-        const fov = Number(url.searchParams.get('fov') || source?.fovDeg);
-        const pitch = Number(url.searchParams.get('pitch') || source?.pitchDeg);
+        // The Street View fallback spends the Google key, so its viewpoint
+        // comes only from the registered camera. Client-supplied lat/lon/
+        // heading/fov/pitch used to override the registry, which turned
+        // this route into a billed Street View oracle for arbitrary
+        // coordinates (including for camera ids that do not exist).
+        const lat = Number(source?.lat);
+        const lon = Number(source?.lon);
+        const heading = Number(source?.headingDeg);
+        const fov = Number(source?.fovDeg);
+        // The client used to send -10 for cameras without a registered
+        // pitch; keep that default now that the pose comes from the source.
+        const pitch = Number.isFinite(Number(source?.pitchDeg))
+          ? Number(source.pitchDeg)
+          : -10;
 
         // Only use server-registered upstream URLs — never accept client-supplied URLs
         // (prevents SSRF via ?upstream= query parameter)

@@ -13,6 +13,40 @@
  * 缓存：进程内 10 分钟；空结果负缓存 60s，避免反复打挂掉的源。
  */
 
+import { admitSameSite } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseJsonCapped } from './common/http.js';
+
+// Geocode/POI answers are a few KB; 4 MiB is a hard bound.
+const UPSTREAM_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _miniGeocodeRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_MINI_GEOCODE_PER_MIN). On by default; 0 disables. */
+function miniGeocodeRateLimiter() {
+  if (_miniGeocodeRateLimiter === undefined)
+    _miniGeocodeRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_MINI_GEOCODE_PER_MIN,
+      120,
+    );
+  return _miniGeocodeRateLimiter;
+}
+
+/** Send the shared 429 body; returns true when the request was refused. */
+function rateLimited(req, res) {
+  const limiter = miniGeocodeRateLimiter();
+  if (!limiter || limiter(clientKey(req))) return false;
+  res.writeHead(429, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Retry-After': '5',
+  });
+  res.end(JSON.stringify({ error: 'Rate limit exceeded' }));
+  return true;
+}
+
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const NEG_TTL_MS = 60 * 1000;
 const CACHE_MAX = 200;
@@ -149,7 +183,15 @@ async function fetchJson(url, headers, timeoutMs) {
   try {
     const r = await fetch(url, { signal: ac.signal, headers });
     if (!r.ok) return { ok: false, status: r.status, ms: Date.now() - t0 };
-    return { ok: true, data: await r.json(), ms: Date.now() - t0 };
+    return {
+      ok: true,
+      data: await readResponseJsonCapped(
+        r,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        ac.signal,
+      ),
+      ms: Date.now() - t0,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -513,6 +555,9 @@ async function tiandituReverse(lat, lng) {
 
 export function miniGeocodeProxy() {
   const handler = async (req, res) => {
+    // Geocode channels spend Amap/Tencent/Tianditu keys per lookup.
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const url = new URL(req.url, 'http://localhost');
     const q = String(url.searchParams.get('q') || '')
       .trim()
@@ -638,6 +683,9 @@ export function miniGeocodeProxy() {
 
   const rgeoCache = new Map();
   const rgeoHandler = async (req, res) => {
+    // Reverse geocode spends Tencent/Tianditu keys per lookup.
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const url = new URL(req.url, 'http://localhost');
     const lat = Number(url.searchParams.get('lat'));
     const lng = Number(url.searchParams.get('lng'));

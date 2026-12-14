@@ -94,7 +94,11 @@ export function tomtomProxy() {
   async function persistBudget() {
     try {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
-      await fsp.writeFile(BUDGET_PATH, JSON.stringify(budget), 'utf8');
+      // Write-then-rename: a truncated budget file would reset the day's
+      // count on the next boot and silently un-govern the spend.
+      const temp = `${BUDGET_PATH}.${process.pid}.tmp`;
+      await fsp.writeFile(temp, JSON.stringify(budget), 'utf8');
+      await fsp.rename(temp, BUDGET_PATH);
     } catch (err) {
       console.warn('[tomtom-proxy] budget write failed:', err?.message || err);
     }
@@ -131,7 +135,12 @@ export function tomtomProxy() {
   async function writeDiskTile(key, buf) {
     try {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
-      await fsp.writeFile(tilePath(key), buf);
+      // Write-then-rename so a kill mid-write cannot leave a truncated
+      // tile that later reads back as a corrupt (but "fresh") cache entry.
+      const target = tilePath(key);
+      const temp = `${target}.${process.pid}.tmp`;
+      await fsp.writeFile(temp, buf);
+      await fsp.rename(temp, target);
     } catch (err) {
       console.warn(
         `[tomtom-proxy] tile cache write failed for ${key}:`,

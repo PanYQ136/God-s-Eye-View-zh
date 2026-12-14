@@ -19,16 +19,38 @@
  *    count, totalCount, inBox, truncated, window, limit,
  *    quakes: [{id, lat, lon, depthKm, mag, place, time, url, magType, felt, alert}]}
  *
- * Cache: memory 120 s + disk (`.gev-cache/earthquakes.json`, 30 min tolerated)
- * so a USGS hiccup never empties the layer.
+ * Cache: memory 120 s + disk (`.gev-cache/earthquakes.<feed>.json`, 30 min
+ * tolerated), keyed per feed so periods never cross-serve or evict each
+ * other; a USGS hiccup never empties the layer.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+
+import { readResponseJsonCapped } from './common/http.js';
+import { admitSameSiteKeyless } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
 
 const TTL_MS = 120_000;
 const DISK_TOLERANCE_MS = 30 * 60_000;
 const FEED_HOST = 'https://earthquake.usgs.gov';
 const UPSTREAM_TIMEOUT_MS = 20_000;
+// The largest preset feed (all_month) is a few MB of GeoJSON; 32 MiB is a
+// hard bound that still leaves generous headroom for a busier month.
+const FEED_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _earthquakesRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_EARTHQUAKES_PER_MIN). On by default; 0 disables. */
+function earthquakesRateLimiter() {
+  if (_earthquakesRateLimiter === undefined)
+    _earthquakesRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_EARTHQUAKES_PER_MIN,
+      120,
+    );
+  return _earthquakesRateLimiter;
+}
 
 /** 预置 feed：magnitude 阈值 + 周期 → USGS summary 文件名 */
 function feedName(minMagnitude, period) {
@@ -72,50 +94,77 @@ function normalize(feature) {
 
 export function earthquakesProxy() {
   const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
-  const CACHE_PATH = path.join(CACHE_DIR, 'earthquakes.json');
+  // Pre-per-feed layout: one file holding whichever feed was fetched last.
+  // Read once as a fallback so an upgrade does not cold-start the layer.
+  const LEGACY_CACHE_PATH = path.join(CACHE_DIR, 'earthquakes.json');
 
-  /** @type {?{at: number, feed: string, quakes: Array<object>}} */
-  let mem = null;
-  let diskRead = false;
-  /** @type {?Promise<?object>} */
-  let inflight = null;
+  // Cache and in-flight refreshes are keyed by feed: a single slot let a
+  // week request reuse a day refresh (and be answered with day data under a
+  // week label) and made alternating periods evict each other every TTL.
+  /** @type {Map<string, {at: number, feed: string, quakes: Array<object>}>} */
+  const memByFeed = new Map();
+  const diskReadFeeds = new Set();
+  /** @type {Map<string, Promise<?object>>} */
+  const inflightByFeed = new Map();
 
-  async function readDiskOnce() {
-    if (diskRead) return;
-    diskRead = true;
-    try {
-      const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
-      if (parsed && Array.isArray(parsed.quakes) && parsed.quakes.length) {
-        mem = mem || {
-          at: parsed.at || 0,
-          feed: parsed.feed || 'all_day.geojson',
-          quakes: parsed.quakes,
-        };
+  const cachePathFor = (feed) =>
+    path.join(CACHE_DIR, `earthquakes.${feed}.json`);
+
+  async function readDiskOnce(feed) {
+    if (diskReadFeeds.has(feed)) return;
+    diskReadFeeds.add(feed);
+    for (const file of [cachePathFor(feed), LEGACY_CACHE_PATH]) {
+      try {
+        const parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
+        if (
+          parsed &&
+          Array.isArray(parsed.quakes) &&
+          parsed.quakes.length &&
+          (parsed.feed || 'all_day.geojson') === feed
+        ) {
+          if (!memByFeed.has(feed))
+            memByFeed.set(feed, {
+              at: parsed.at || 0,
+              feed,
+              quakes: parsed.quakes,
+            });
+          return;
+        }
+      } catch {
+        /* no cache for this feed yet */
       }
-    } catch {
-      /* no cache yet */
     }
   }
 
   async function writeDisk(entry) {
     try {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
-      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+      // Write-then-rename so a kill mid-write cannot leave truncated JSON
+      // that the next boot would have to discard.
+      const target = cachePathFor(entry.feed);
+      const temp = `${target}.${process.pid}.tmp`;
+      await fsp.writeFile(temp, JSON.stringify(entry), 'utf8');
+      await fsp.rename(temp, target);
     } catch {
       /* best-effort */
     }
   }
 
   async function fetchFeed(feed) {
+    const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
     const res = await fetch(
       `${FEED_HOST}/earthquakes/feed/v1.0/summary/${feed}`,
       {
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        signal,
         headers: { Accept: 'application/geo+json, application/json' },
       },
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.json();
+    const body = await readResponseJsonCapped(
+      res,
+      FEED_MAX_RESPONSE_BYTES,
+      signal,
+    );
     const features = Array.isArray(body && body.features) ? body.features : [];
     const quakes = [];
     for (const f of features) {
@@ -200,37 +249,46 @@ export function earthquakesProxy() {
         res.end(JSON.stringify(obj));
       };
       try {
+        // Keyless render data, but still refuse cross-site browser shapes
+        // and throttle per IP so this proxy is not an open USGS relay.
+        if (admitSameSiteKeyless(req, res)) return;
+        const limiter = earthquakesRateLimiter();
+        if (limiter && !limiter(clientKey(req))) {
+          res.setHeader('Retry-After', '5');
+          sendJson(429, { error: 'Rate limit exceeded' });
+          return;
+        }
         const win = parseWindow(req.url);
-        await readDiskOnce();
+        await readDiskOnce(win.feed);
 
-        const usable =
-          mem &&
-          mem.feed === win.feed &&
-          Date.now() - mem.at < DISK_TOLERANCE_MS;
+        const mem = memByFeed.get(win.feed) || null;
+        const usable = mem && Date.now() - mem.at < DISK_TOLERANCE_MS;
 
         if (usable && Date.now() - mem.at < TTL_MS) {
           sendJson(200, buildPayload(mem, false, win));
           return;
         }
-        if (!inflight) {
-          inflight = fetchFeed(win.feed)
-            .then(async (fresh) => {
-              mem = fresh;
-              await writeDisk(fresh);
-              return fresh;
-            })
-            .catch((err) => {
-              console.warn(
-                `[earthquakes-proxy] refresh failed (${err?.message || err}) — serving cache if any`,
-              );
-              return null;
-            })
-            .finally(() => {
-              inflight = null;
-            });
+        if (!inflightByFeed.has(win.feed)) {
+          inflightByFeed.set(
+            win.feed,
+            fetchFeed(win.feed)
+              .then(async (fresh) => {
+                memByFeed.set(win.feed, fresh);
+                await writeDisk(fresh);
+                return fresh;
+              })
+              .catch((err) => {
+                console.warn(
+                  `[earthquakes-proxy] refresh failed (${err?.message || err}) — serving cache if any`,
+                );
+                return null;
+              })
+              .finally(() => {
+                inflightByFeed.delete(win.feed);
+              }),
+          );
         }
-        const pending = inflight;
-        const fresh = await pending;
+        const fresh = await inflightByFeed.get(win.feed);
         if (fresh) {
           sendJson(200, buildPayload(fresh, false, win));
         } else if (usable) {

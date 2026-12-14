@@ -11,6 +11,45 @@
  *   GET /api/mini/earthquakes?...   → USGS 主通道，EMSC 备用，输出统一 quakes[]
  */
 
+import { admitSameSite } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import {
+  readResponseJsonCapped,
+  readResponseTextCapped,
+} from './common/http.js';
+
+// Probe/quake bodies run to a few MB (static datasets, USGS feeds);
+// 16 MiB bounds every read without misjudging a healthy large layer.
+const UPSTREAM_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _miniSourcesRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_MINI_SOURCES_PER_MIN). On by default; 0 disables. */
+function miniSourcesRateLimiter() {
+  if (_miniSourcesRateLimiter === undefined)
+    _miniSourcesRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_MINI_SOURCES_PER_MIN,
+      120,
+    );
+  return _miniSourcesRateLimiter;
+}
+
+/** Send the shared 429 body; returns true when the request was refused. */
+function rateLimited(req, res) {
+  const limiter = miniSourcesRateLimiter();
+  if (!limiter || limiter(clientKey(req))) return false;
+  sendJson(
+    req,
+    res,
+    429,
+    { error: 'Rate limit exceeded' },
+    { 'Retry-After': '5', 'Cache-Control': 'no-store' },
+  );
+  return true;
+}
+
 const PROBE_TIMEOUT = 30000; // 慢源（CelesTrak 22s / Radio Browser 24s）9s 会被误判 down
 const PROBE_TIMEOUT_HEAVY = 25000; // 本机聚合端点（cctv/影像/静态包）本身要十几秒
 // 云托管里没有 4173（那是本机 dev server），必须跟着 PORT 走。
@@ -430,13 +469,14 @@ async function probeOnce(ch) {
     if (ok && ch.kind === 'json') {
       // 不能只解析前 N 个字符：大响应被截断后必然 parse 失败，
       // 会让 cables/cctv/perimeters 这类几百 KB 的层被误判成「全挂」。
+      // 封顶读：上限远大于真实层体积，只挡无界流。
       try {
-        await r.json();
+        await readResponseJsonCapped(r, UPSTREAM_MAX_RESPONSE_BYTES, ac.signal);
       } catch (e) {
         ok = false;
       }
     } else if (ok) {
-      await r.text();
+      await readResponseTextCapped(r, UPSTREAM_MAX_RESPONSE_BYTES, ac.signal);
     }
     return {
       id: ch.id,
@@ -548,6 +588,10 @@ async function buildHealth() {
 
 /** USGS → EMSC 容灾：GET /api/mini/earthquakes?feed=all_day&limit=300 */
 async function quakesHandler(req, res) {
+  // USGS/EMSC are keyless but metered per server IP; same gate + throttle
+  // as the health route.
+  if (admitSameSite(req, res)) return;
+  if (rateLimited(req, res)) return;
   const url = new URL(req.url, 'http://localhost');
   const limit = Math.max(
     1,
@@ -648,7 +692,14 @@ async function fetchJsonSafe(url, timeoutMs) {
       headers: { Accept: 'application/json', 'User-Agent': UA },
     });
     if (!r.ok) return { ok: false, status: r.status };
-    return { ok: true, data: await r.json() };
+    return {
+      ok: true,
+      data: await readResponseJsonCapped(
+        r,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        ac.signal,
+      ),
+    };
   } catch (err) {
     return { ok: false, status: 0, error: String((err && err.message) || err) };
   } finally {
@@ -695,6 +746,10 @@ export function miniSourcesProxy() {
   }
 
   const healthHandler = async (req, res) => {
+    // A health build probes 40+ upstreams (several keyed); refuse
+    // cross-site shapes and throttle per IP before triggering one.
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const has = !!(cache.rows && Object.keys(cache.rows).length);
     const age = Date.now() - (cache.at || 0);
 

@@ -27,6 +27,9 @@ export function qaProbePrunePlugin({ distDir } = {}) {
     closeBundle() {
       if (process.env.GEV_KEEP_QA_PROBES === '1') return;
       const dir = path.resolve(outDir);
+      // A failed build may never have created outDir; readdirSync would
+      // throw ENOENT here and mask the real build error behind it.
+      if (!fs.existsSync(dir)) return;
       let removed = 0;
       let names = [];
       for (const name of fs.readdirSync(dir)) {
@@ -39,7 +42,10 @@ export function qaProbePrunePlugin({ distDir } = {}) {
           console.warn(`[qa-probe] failed to remove ${name}: ${err.message}`);
         }
       }
-      if (removed) console.log(`[qa-probe] pruned ${removed} probe page(s): ${names.join(', ')}`);
+      if (removed)
+        console.log(
+          `[qa-probe] pruned ${removed} probe page(s): ${names.join(', ')}`,
+        );
     },
   };
 }

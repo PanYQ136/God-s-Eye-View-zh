@@ -200,7 +200,11 @@ export function firmsProxy() {
   async function writeDisk(entry) {
     try {
       await fsp.mkdir(CACHE_DIR, { recursive: true });
-      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+      // Write-then-rename so a kill mid-write cannot leave truncated JSON
+      // that the next boot would have to discard.
+      const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+      await fsp.writeFile(temp, JSON.stringify(entry), 'utf8');
+      await fsp.rename(temp, CACHE_PATH);
     } catch (err) {
       console.warn('[firms-proxy] cache write failed:', err?.message || err);
     }

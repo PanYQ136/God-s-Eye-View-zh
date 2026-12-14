@@ -117,7 +117,12 @@ export function createBoundedCache({
       if (!dir) return;
       try {
         await fsp.mkdir(dir, { recursive: true });
-        await fsp.writeFile(fileFor(key), JSON.stringify(entry));
+        // Write-then-rename so a kill mid-write cannot leave truncated
+        // JSON behind for the next reader to discard.
+        const target = fileFor(key);
+        const temp = `${target}.${process.pid}.tmp`;
+        await fsp.writeFile(temp, JSON.stringify(entry));
+        await fsp.rename(temp, target);
       } catch {
         return;
       }

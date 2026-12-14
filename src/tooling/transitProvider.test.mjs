@@ -159,21 +159,27 @@ test('a differential feed condemns the snapshot that preceded it', async (t) => 
 
   t.mock.timers.setTime(Date.now() + TRANSIT_PROXY_TTL_MS + 1_000);
   const refused = await call('/vehicles/mbta');
-  assert.equal(refused.status, 502);
-  assert.match(JSON.parse(refused.body).error, /differential/);
+  // The circuit layer turns the service's 502 into a 200 "unavailable" state:
+  // a refused differential feed is a normal business state for clients, not a
+  // network error. The condemned snapshot must not ride along either way.
+  assert.equal(refused.status, 200);
+  assert.equal(refused.headers.get('x-transit-circuit'), 'upstream-5xx');
+  const refusedBody = JSON.parse(refused.body);
+  assert.equal(refusedBody.available, false);
+  assert.equal(refusedBody.upstreamStatus, 502);
+  assert.deepEqual(refusedBody.vehicles, []);
 
   // The next caller arrives INSIDE the cooldown the failure just started, which
   // is precisely the path that used to hand back the condemned snapshot as a
-  // 200 because it was still inside the serve-stale window.
+  // 200 because it was still inside the serve-stale window. The circuit now
+  // answers from its open state — still no condemned data.
   t.mock.timers.setTime(Date.now() + 2_000);
   const after = await call('/vehicles/mbta');
-  assert.notEqual(
-    after.status,
-    200,
-    `served ${after.status} with ${after.body}`,
-  );
-  assert.equal(after.headers.get('X-GEV-Cache'), 'NONE');
-  assert.equal(after.headers.get('X-Transit-Backoff'), 'cooldown');
+  assert.equal(after.status, 200);
+  assert.equal(after.headers.get('x-transit-circuit'), 'open');
+  const afterBody = JSON.parse(after.body);
+  assert.equal(afterBody.available, false);
+  assert.deepEqual(afterBody.vehicles, []);
 });
 
 test('a failing operator is put on a cooldown instead of being re-asked every poll', async (t) => {
@@ -185,18 +191,22 @@ test('a failing operator is put on a cooldown instead of being re-asked every po
   const call = install(transitProxy({ fetchImpl }));
 
   const failed = await call('/vehicles/mbta');
-  assert.equal(failed.status, 502);
-  assert.equal(
-    failed.headers.get('Retry-After'),
-    String(TRANSIT_BACKOFF_LADDER_MS[0] / 1000),
-  );
+  // The circuit converts the service 502 into 200 + available:false and carries
+  // the service's Retry-After rung as retryInSec.
+  assert.equal(failed.status, 200);
+  assert.equal(failed.headers.get('x-transit-circuit'), 'upstream-5xx');
+  const failedBody = JSON.parse(failed.body);
+  assert.equal(failedBody.available, false);
+  assert.equal(failedBody.upstreamStatus, 502);
+  assert.equal(failedBody.retryInSec, TRANSIT_BACKOFF_LADDER_MS[0] / 1000);
   assert.equal(calls.length, 1);
 
   // Inside the cooldown the operator is not contacted at all.
   t.mock.timers.setTime(Date.now() + 1_000);
   const held = await call('/vehicles/mbta');
-  assert.equal(held.status, 503);
-  assert.equal(held.headers.get('X-Transit-Backoff'), 'cooldown');
+  assert.equal(held.status, 200);
+  assert.equal(held.headers.get('x-transit-circuit'), 'open');
+  assert.equal(JSON.parse(held.body).available, false);
   assert.equal(calls.length, 1, 'the operator was left alone');
 
   // Past the first rung it is tried again, and a second failure waits longer.
@@ -204,8 +214,8 @@ test('a failing operator is put on a cooldown instead of being re-asked every po
   const retried = await call('/vehicles/mbta');
   assert.equal(calls.length, 2);
   assert.equal(
-    retried.headers.get('Retry-After'),
-    String(TRANSIT_BACKOFF_LADDER_MS[1] / 1000),
+    JSON.parse(retried.body).retryInSec,
+    TRANSIT_BACKOFF_LADDER_MS[1] / 1000,
   );
 });
 
@@ -237,7 +247,9 @@ test('a redirect is followed only within the feed origin, and never contacted fi
   ]);
   const refuse = install(transitProxy({ fetchImpl: offOrigin.fetchImpl }));
   const blocked = await refuse('/vehicles/capmetro-austin');
-  assert.equal(blocked.status, 504);
+  // The service's 504 refusal surfaces through the circuit as unavailable.
+  assert.equal(blocked.status, 200);
+  assert.equal(JSON.parse(blocked.body).upstreamStatus, 504);
   assert.equal(
     offOrigin.calls.length,
     1,
@@ -417,15 +429,22 @@ test('development and preview mount the same transit service and close it on shu
         writeHead(status) {
           this.status = status;
         },
-        end() {},
+        end(body) {
+          this.body = body;
+        },
       };
       await handler({ url: '/feeds', method }, res);
-      return res.status;
+      return res;
     }
-    assert.equal(await call('GET'), 200);
-    assert.equal(await call('TRACE'), 405);
+    assert.equal((await call('GET')).status, 200);
+    assert.equal((await call('TRACE')).status, 405);
     close();
-    assert.equal(await call('GET'), 503);
+    // After shutdown the service's 503 reaches clients through the circuit as
+    // the 200 "unavailable" state, still naming the upstream status.
+    const afterClose = await call('GET');
+    assert.equal(afterClose.status, 200);
+    assert.equal(JSON.parse(afterClose.body).available, false);
+    assert.equal(JSON.parse(afterClose.body).upstreamStatus, 503);
     plugin.closeBundle();
   }
 });

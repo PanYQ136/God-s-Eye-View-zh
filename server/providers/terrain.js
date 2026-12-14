@@ -196,7 +196,10 @@ export function terrainHeightsProxy(options = {}) {
       try {
         await fsp.mkdir(CACHE_DIR, { recursive: true });
         const obj = { version: 2, points: Object.fromEntries(mem.entries()) };
-        await fsp.writeFile(CACHE_PATH, JSON.stringify(obj), 'utf8');
+        // Write-then-rename so a kill mid-flush cannot truncate the cache.
+        const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+        await fsp.writeFile(temp, JSON.stringify(obj), 'utf8');
+        await fsp.rename(temp, CACHE_PATH);
       } catch (err) {
         diskDirty = true; // retry next tick
         console.warn('[terrain-heights-proxy] cache write failed');

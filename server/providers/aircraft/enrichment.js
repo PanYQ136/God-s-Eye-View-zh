@@ -5,6 +5,25 @@ import { readResponseJsonCapped } from '../common/http.js';
 /** Route and aircraft lookups are a few hundred bytes; 1 MiB is a hard bound. */
 const ADSBDB_MAX_RESPONSE_BYTES = 1024 * 1024;
 /**
+ * Per-store entry cap. Without one, every distinct callsign/hex ever seen
+ * stayed in memory and in adsbdb.json forever; 10k entries per store is
+ * far beyond a day's working set (entries expire after 24 h anyway).
+ */
+const ADSBDB_MAX_ENTRIES_PER_STORE = 10_000;
+
+/**
+ * Insert with delete-then-set so a refreshed key counts as newest, then
+ * evict oldest-first until the store is within its cap. Plain-object key
+ * order is insertion order for these alphanumeric keys.
+ */
+function storeSet(store, key, entry) {
+  delete store[key];
+  store[key] = entry;
+  const keys = Object.keys(store);
+  for (let i = 0; i < keys.length - ADSBDB_MAX_ENTRIES_PER_STORE; i++)
+    delete store[keys[i]];
+}
+/**
  * adsbdb.com enrichment proxy: callsign → route (airline + origin/destination
  * airports) and hex → aircraft type/registration. Free community API — cached
  * aggressively: successes and 404s are kept per key for 24 hours (TTL_MS) and
@@ -26,6 +45,13 @@ export function adsbdbProxy() {
     try {
       const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
       cache = { routes: parsed.routes ?? {}, aircraft: parsed.aircraft ?? {} };
+      // A cache file written before the cap existed can be oversized;
+      // trim each store to its newest entries on load.
+      for (const store of [cache.routes, cache.aircraft]) {
+        const keys = Object.keys(store);
+        for (let i = 0; i < keys.length - ADSBDB_MAX_ENTRIES_PER_STORE; i++)
+          delete store[keys[i]];
+      }
     } catch {
       /* first run */
     }
@@ -34,7 +60,10 @@ export function adsbdbProxy() {
       dirty = false;
       try {
         await fsp.mkdir(path.dirname(CACHE_PATH), { recursive: true });
-        await fsp.writeFile(CACHE_PATH, JSON.stringify(cache), 'utf8');
+        // Write-then-rename so a kill mid-flush cannot truncate the cache.
+        const temp = `${CACHE_PATH}.${process.pid}.tmp`;
+        await fsp.writeFile(temp, JSON.stringify(cache), 'utf8');
+        await fsp.rename(temp, CACHE_PATH);
       } catch {
         dirty = true;
       } // retry next tick
@@ -95,12 +124,12 @@ export function adsbdbProxy() {
               );
               const data =
                 kind === 'route' ? parseRoute(payload) : parseAircraft(payload);
-              store[key] = { at: Date.now(), data }; // data may be null — negative cache
+              storeSet(store, key, { at: Date.now(), data }); // data may be null — negative cache
               dirty = true;
               return data;
             }
             if (res.status === 404) {
-              store[key] = { at: Date.now(), data: null }; // known-missing — cache the miss
+              storeSet(store, key, { at: Date.now(), data: null }); // known-missing — cache the miss
               dirty = true;
             }
             // other statuses: leave uncached so we retry later

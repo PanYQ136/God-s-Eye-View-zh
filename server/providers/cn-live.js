@@ -11,8 +11,72 @@
  * 两者都做进程内缓存；高德 key 只留在服务端。
  */
 
+import { admitSameSite, admitSameSiteKeyless } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseTextCapped, coalesceProxyRequest } from './common/http.js';
+
 const AMAP = 'https://restapi.amap.com';
 const HOUR = 3600_000;
+// District boundary polylines are the largest bodies here (a few MB);
+// 16 MiB bounds every upstream read in this file.
+const UPSTREAM_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _cnRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_CN_PER_MIN). On by default; 0 disables. */
+function cnRateLimiter() {
+  if (_cnRateLimiter === undefined)
+    _cnRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_CN_PER_MIN,
+      120,
+    );
+  return _cnRateLimiter;
+}
+
+/** Send the shared 429 body; returns true when the request was refused. */
+function rateLimited(req, res) {
+  const limiter = cnRateLimiter();
+  if (!limiter || limiter(clientKey(req))) return false;
+  res.writeHead(429, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Retry-After': '5',
+  });
+  res.end(JSON.stringify({ error: 'Rate limit exceeded' }));
+  return true;
+}
+
+/**
+ * Amap quota cooldown, mirroring mini-geocode: a personal key has a daily
+ * allowance, and once it is spent every request pays a failed round trip.
+ * Quota/rate infocodes park Amap calls for a while; the handlers' existing
+ * fallbacks (cached bodies, Tianditu) carry the layer meanwhile.
+ */
+const AMAP_DAILY_COOLDOWN_MS = 10 * 60 * 1000;
+const AMAP_RATE_COOLDOWN_MS = 60 * 1000;
+let amapCooldownUntil = 0;
+
+function amapCooling() {
+  return Date.now() < amapCooldownUntil;
+}
+
+function noteAmapFailure(info, infocode) {
+  const code = String(infocode || '');
+  const txt = String(info || '');
+  if (
+    code === '10003' ||
+    code === '10044' ||
+    /DAILY_QUERY_OVER_LIMIT|CUQPS_HAS_EXCEEDED/.test(txt)
+  ) {
+    amapCooldownUntil = Date.now() + AMAP_DAILY_COOLDOWN_MS;
+    return;
+  }
+  if (code === '10004' || /ACCESS_TOO_FREQUENT/.test(txt)) {
+    amapCooldownUntil = Date.now() + AMAP_RATE_COOLDOWN_MS;
+  }
+}
 
 const trafficCache = new Map(); // key -> { at, body }
 const TRAFFIC_TTL = 3 * 60_000;
@@ -20,6 +84,15 @@ const TYPHOON_TTL = 30 * 60_000;
 let typhoonCache = null; // { at, body }
 const QUAKE_TTL = 5 * 60_000;
 let quakeCache = null; // { at, body }
+
+// Single-flight registries: concurrent requests for the same cache key
+// share one upstream build instead of each spending provider quota (a
+// traffic build is up to 25 Amap calls, an admin build 30+).
+const trafficInflight = new Map();
+const adminInflight = new Map();
+const weatherInflight = new Map();
+const typhoonInflight = new Map();
+const quakeInflight = new Map();
 
 function amapKey() {
   return String(process.env.VITE_AMAP_KEY || process.env.AMAP_KEY || '').trim();
@@ -40,7 +113,15 @@ async function fetchText(url, timeoutMs, headers) {
       },
     });
     if (!r.ok) return { ok: false, status: r.status, ms: Date.now() - t0 };
-    return { ok: true, body: await r.text(), ms: Date.now() - t0 };
+    return {
+      ok: true,
+      body: await readResponseTextCapped(
+        r,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        ac.signal,
+      ),
+      ms: Date.now() - t0,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -56,7 +137,7 @@ async function fetchText(url, timeoutMs, headers) {
 /** 高德交通态势：单格 */
 async function trafficCell(lat, lng, radius) {
   const key = amapKey();
-  if (!key) return null;
+  if (!key || amapCooling()) return null;
   const url =
     AMAP +
     '/v3/traffic/status/circle?key=' +
@@ -76,7 +157,10 @@ async function trafficCell(lat, lng, radius) {
   } catch {
     return null;
   }
-  if (!d || String(d.status) !== '1' || !d.trafficinfo) return null;
+  if (!d || String(d.status) !== '1' || !d.trafficinfo) {
+    noteAmapFailure(d?.info, d?.infocode);
+    return null;
+  }
   const ev = d.trafficinfo.evaluation || {};
   const level = Math.max(0, Math.min(4, Number(ev.status) || 0));
   if (!level) return null;
@@ -320,13 +404,23 @@ async function loadQuakes() {
  * Host 存在 .env 的 QWEATHER_HOST。
  */
 const weatherCache = new Map();
+
+// QWeather API hosts: per-account custom hosts live under qweatherapi.com;
+// the shared devapi/api/geoapi hosts are the documented fallbacks. Anything
+// else in QWEATHER_HOST would send the key to a host QWeather does not own.
+const QWEATHER_HOST_RE =
+  /^(?:[a-z0-9-]+\.qweatherapi\.com|(?:devapi|api|geoapi)\.qweather\.com)$/;
+
 async function qweather(pathAndQuery, extra) {
   // 统一中文：和风默认按坐标所在国返回本地语言（巴西坐标会回葡语），面板要中文
   if (pathAndQuery.indexOf('lang=') < 0)
     pathAndQuery += (pathAndQuery.includes('?') ? '&' : '?') + 'lang=zh';
-  const host = String(process.env.QWEATHER_HOST || '').trim();
+  const host = String(process.env.QWEATHER_HOST || '')
+    .trim()
+    .toLowerCase();
   const key = String(process.env.QWEATHER_KEY || '').trim();
   if (!host || !key) return { ok: false, reason: 'no_key' };
+  if (!QWEATHER_HOST_RE.test(host)) return { ok: false, reason: 'bad_host' };
   const sep = pathAndQuery.includes('?') ? '&' : '?';
   const r = await fetchText(
     'https://' + host + pathAndQuery + sep + 'key=' + encodeURIComponent(key),
@@ -358,7 +452,7 @@ function amapKey2() {
 
 async function amapDistrict(keywords, subdistrict) {
   const key = amapKey2();
-  if (!key) return null;
+  if (!key || amapCooling()) return null;
   // 市一级要 subdistrict=1 才能带出子区列表；区县一级必须 0，否则高德不给 polyline
   const sub = subdistrict === undefined ? 1 : subdistrict;
   const url =
@@ -371,7 +465,9 @@ async function amapDistrict(keywords, subdistrict) {
   const r = await fetchText(url, 20000, { Accept: 'application/json' });
   if (!r.ok) return null;
   try {
-    return JSON.parse(r.body);
+    const d = JSON.parse(r.body);
+    if (!d || String(d.status) !== '1') noteAmapFailure(d?.info, d?.infocode);
+    return d;
   } catch {
     return null;
   }
@@ -456,6 +552,9 @@ async function tiandituAdminFallback(lat, lng) {
 
 export function cnLiveProxy() {
   const trafficHandler = async (req, res) => {
+    // Amap traffic sampling spends the server key per grid cell.
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const url = new URL(req.url, 'http://localhost');
     const raw = String(url.searchParams.get('bbox') || '')
       .split(',')
@@ -486,20 +585,24 @@ export function cnLiveProxy() {
       return;
     }
 
-    const { cells, radius, grid: n } = await trafficGrid(raw, grid);
-    const body = JSON.stringify({
-      source: 'amap-traffic',
-      at: Date.now(),
-      bbox: raw,
-      grid: n,
-      radius,
-      cells,
+    const { promise } = coalesceProxyRequest(trafficInflight, key, async () => {
+      const { cells, radius, grid: n } = await trafficGrid(raw, grid);
+      const body = JSON.stringify({
+        source: 'amap-traffic',
+        at: Date.now(),
+        bbox: raw,
+        grid: n,
+        radius,
+        cells,
+      });
+      if (cells.length) {
+        if (trafficCache.size > 60)
+          trafficCache.delete(trafficCache.keys().next().value);
+        trafficCache.set(key, { at: Date.now(), body });
+      }
+      return body;
     });
-    if (cells.length) {
-      if (trafficCache.size > 60)
-        trafficCache.delete(trafficCache.keys().next().value);
-      trafficCache.set(key, { at: Date.now(), body });
-    }
+    const body = await promise;
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'max-age=120',
@@ -508,6 +611,9 @@ export function cnLiveProxy() {
   };
 
   const adminHandler = async (req, res) => {
+    // District lookups spend Amap/Tencent/Tianditu keys (30+ calls a build).
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const url = new URL(req.url, 'http://localhost');
     const lat = Number(url.searchParams.get('lat'));
     const lng = Number(url.searchParams.get('lng'));
@@ -524,13 +630,29 @@ export function cnLiveProxy() {
       return;
     }
 
+    // One build per cache key at a time: a build is a reverse geocode plus
+    // 30+ serial district calls, so duplicates are pure quota burn.
+    const { promise } = coalesceProxyRequest(adminInflight, ck, () =>
+      buildAdmin(lat, lng, ck),
+    );
+    const built = await promise;
+    res.writeHead(built.status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(built.maxAge ? { 'Cache-Control': `max-age=${built.maxAge}` } : {}),
+    });
+    res.end(built.body);
+  };
+
+  /** Build one admin payload; returns { status, body, maxAge } for the handler. */
+  const buildAdmin = async (lat, lng, ck) => {
     const names = await reverseNames(lat, lng);
     const cityName = names && names.city ? names.city : '';
     if (!cityName) {
       // 境外/海上取不到城市：安静返回空结果，别把首页刷成红色报错
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
+      return {
+        status: 200,
+        maxAge: 0,
+        body: JSON.stringify({
           source: 'amap-district',
           at: Date.now(),
           city: '',
@@ -539,8 +661,7 @@ export function cnLiveProxy() {
           districts: [],
           note: '该位置不在中国境内（或取不到行政区），本层无数据',
         }),
-      );
-      return;
+      };
     }
 
     const cityRes = await amapDistrict(cityName);
@@ -555,15 +676,13 @@ export function cnLiveProxy() {
         if (adminCache.size > 40)
           adminCache.delete(adminCache.keys().next().value);
         adminCache.set(ck, { at: Date.now(), body: fbBody });
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-        });
-        res.end(fbBody);
-        return;
+        return { status: 200, maxAge: 0, body: fbBody };
       }
-      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'no_district' }));
-      return;
+      return {
+        status: 502,
+        maxAge: 0,
+        body: JSON.stringify({ error: 'no_district' }),
+      };
     }
 
     const children = Array.isArray(cityNode.districts)
@@ -619,14 +738,13 @@ export function cnLiveProxy() {
     });
     if (adminCache.size > 40) adminCache.delete(adminCache.keys().next().value);
     adminCache.set(ck, { at: Date.now(), body });
-    res.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'max-age=3600',
-    });
-    res.end(body);
+    return { status: 200, maxAge: 3600, body };
   };
 
   const weatherHandler = async (req, res) => {
+    // QWeather calls spend the server key (three per build).
+    if (admitSameSite(req, res)) return;
+    if (rateLimited(req, res)) return;
     const url = new URL(req.url, 'http://localhost');
     const lat = Number(url.searchParams.get('lat'));
     const lng = Number(url.searchParams.get('lng'));
@@ -642,6 +760,19 @@ export function cnLiveProxy() {
       res.end(hit.body);
       return;
     }
+    const { promise } = coalesceProxyRequest(weatherInflight, ck, () =>
+      buildWeather(lat, lng, ck),
+    );
+    const body = await promise;
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'max-age=600',
+    });
+    res.end(body);
+  };
+
+  /** Build one weather payload (and cache it on success) for the handler. */
+  const buildWeather = async (lat, lng, ck) => {
     const loc = lng.toFixed(2) + ',' + lat.toFixed(2);
     const [now, warn, week] = await Promise.all([
       qweather('/v7/weather/now?location=' + encodeURIComponent(loc)),
@@ -720,14 +851,13 @@ export function cnLiveProxy() {
         weatherCache.delete(weatherCache.keys().next().value);
       weatherCache.set(ck, { at: Date.now(), body });
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'max-age=600',
-    });
-    res.end(body);
+    return body;
   };
 
   const typhoonHandler = async (req, res) => {
+    // Keyless upstream, but still refuse cross-site shapes and throttle.
+    if (admitSameSiteKeyless(req, res)) return;
+    if (rateLimited(req, res)) return;
     if (typhoonCache && Date.now() - typhoonCache.at < TYPHOON_TTL) {
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -736,7 +866,10 @@ export function cnLiveProxy() {
       res.end(typhoonCache.body);
       return;
     }
-    const r = await loadTyphoons();
+    const { promise } = coalesceProxyRequest(typhoonInflight, 'typhoons', () =>
+      loadTyphoons(),
+    );
+    const r = await promise;
     if (!r.ok) {
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'upstream', reason: r.reason }));
@@ -757,6 +890,9 @@ export function cnLiveProxy() {
   };
 
   const quakeHandler = async (req, res) => {
+    // Keyless upstream, but still refuse cross-site shapes and throttle.
+    if (admitSameSiteKeyless(req, res)) return;
+    if (rateLimited(req, res)) return;
     if (quakeCache && Date.now() - quakeCache.at < QUAKE_TTL) {
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -765,7 +901,10 @@ export function cnLiveProxy() {
       res.end(quakeCache.body);
       return;
     }
-    const r = await loadQuakes();
+    const { promise } = coalesceProxyRequest(quakeInflight, 'quakes', () =>
+      loadQuakes(),
+    );
+    const r = await promise;
     if (!r.ok) {
       // 上游挂了就继续用旧数据（有总比空图层强）
       if (quakeCache) {

@@ -212,6 +212,36 @@ export function gbfsProxy({ ratePerMinute = GBFS_RATE_PER_MIN } = {}) {
           return;
         }
 
+        // No GBFS operator serves feeds on a non-default port or behind
+        // URL credentials; either shape only widens what this proxy can be
+        // pointed at (an allowlisted host's other services, credential
+        // smuggling into logs). URL parsing already normalizes an explicit
+        // :443 away, so any surviving port is non-default.
+        if (upstreamUrl.username || upstreamUrl.password) {
+          res.writeHead(400, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            JSON.stringify({
+              error: 'GBFS targets with credentials are not allowed',
+            }),
+          );
+          return;
+        }
+        if (upstreamUrl.port) {
+          res.writeHead(400, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            JSON.stringify({
+              error: 'GBFS targets with a non-default port are not allowed',
+            }),
+          );
+          return;
+        }
+
         if (!isAllowedGbfsHost(upstreamUrl.hostname)) {
           res.writeHead(403, {
             'Content-Type': 'application/json',

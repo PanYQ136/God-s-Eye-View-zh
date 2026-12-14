@@ -11,6 +11,26 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defaultSourceRoot } from './common/source-root.js';
+import { admitSameSiteKeyless } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _infraStaticRateLimiter;
+
+/**
+ * Per-IP throttle (GEV_RATELIMIT_INFRA_STATIC_PER_MIN). The datasets are
+ * local files served from memory, so the default is generous; it exists to
+ * keep a scraper from pinning the route, not to meter real layer loads.
+ */
+function infraStaticRateLimiter() {
+  if (_infraStaticRateLimiter === undefined)
+    _infraStaticRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_INFRA_STATIC_PER_MIN,
+      300,
+    );
+  return _infraStaticRateLimiter;
+}
 
 const FILES = Object.freeze({
   cables: 'cables.json',
@@ -50,6 +70,17 @@ export function infraStaticProxy({ sourceRoot = defaultSourceRoot } = {}) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return send(405, JSON.stringify({ error: 'method_not_allowed' }), {
         'Cache-Control': 'no-store',
+      });
+    }
+
+    // Keyless static data, but refuse cross-site browser shapes and
+    // throttle per IP like the other data routes.
+    if (admitSameSiteKeyless(req, res)) return;
+    const limiter = infraStaticRateLimiter();
+    if (limiter && !limiter(clientKey(req))) {
+      return send(429, JSON.stringify({ error: 'Rate limit exceeded' }), {
+        'Cache-Control': 'no-store',
+        'Retry-After': '5',
       });
     }
 

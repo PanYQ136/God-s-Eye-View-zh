@@ -17,7 +17,29 @@
  * 与网页版一致：WVS 的 BBOX 是 **南,西,北,东**，WIDTH/HEIGHT 任意；
  * HLS 的 S30/L30 在 WVS 上只有空图（只存在于 GIBS 瓦片），这里直接标不可用。
  */
+import { admitSameSiteKeyless } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseBytesCapped } from './common/http.js';
+
 const WVS_HOST = 'https://wvs.earthdata.nasa.gov';
+// Snapshots are capped at 2048x2048 JPEG by the width/height clamps below;
+// 16 MiB bounds a hostile or buggy upstream without touching real frames.
+const SNAPSHOT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _imageryRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_IMAGERY_PER_MIN). On by default; 0 disables. */
+function imageryRateLimiter() {
+  if (_imageryRateLimiter === undefined)
+    _imageryRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_IMAGERY_PER_MIN,
+      120,
+    );
+  return _imageryRateLimiter;
+}
+
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const PROBE_TIMEOUT_MS = 6_000; // 单天探测超时：NASA 在大陆常连不通，25s×N 天会把首屏拖死
 const PROBE_TTL_HIT = 60 * 60_000; // 探测到有观测：缓存 1 小时
@@ -95,6 +117,9 @@ export function imageryProxy() {
         res.end(JSON.stringify(obj));
       };
       try {
+        // Keyless render data, but refuse cross-site browser shapes so
+        // third-party pages cannot relay NASA snapshots through this host.
+        if (admitSameSiteKeyless(req, res)) return;
         const url = new URL(req.url || '/', 'http://localhost');
         const layer = String(url.searchParams.get('layer') || '');
 
@@ -148,6 +173,15 @@ export function imageryProxy() {
         const height = Math.round(
           clampNum(url.searchParams.get('height'), 128, 2048, 512),
         );
+
+        // Both remaining routes spend upstream bandwidth (probes and
+        // snapshot fetches); throttle per IP before either runs.
+        const limiter = imageryRateLimiter();
+        if (limiter && !limiter(clientKey(req))) {
+          res.setHeader('Retry-After', '5');
+          sendJson(429, { error: 'Rate limit exceeded' });
+          return;
+        }
 
         // 探测模式：最近 N 天哪天有有效观测
         if (url.pathname === '/available') {
@@ -235,7 +269,21 @@ export function imageryProxy() {
             });
             return;
           }
-          const buf = Buffer.from(await upstream.arrayBuffer());
+          let buf;
+          try {
+            buf = Buffer.from(
+              await readResponseBytesCapped(
+                upstream,
+                SNAPSHOT_MAX_RESPONSE_BYTES,
+              ),
+            );
+          } catch (err) {
+            if (err?.code === 'RESPONSE_TOO_LARGE') {
+              sendJson(502, { error: 'wvs_too_large', layer, day });
+              return;
+            }
+            throw err;
+          }
           if (buf.length < 512) {
             // 空图哨兵（实测 334 B）
             sendJson(404, {

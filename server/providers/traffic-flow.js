@@ -15,6 +15,10 @@
 import { PbfReader } from 'pbf';
 import { VectorTile } from '@mapbox/vector-tile';
 
+import { admitSameSite } from './common/same-site.js';
+import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
+import { readResponseBytesCapped } from './common/http.js';
+
 const UPSTREAM = 'https://api.tomtom.com/traffic/map/4/tile/flow/relative';
 const LAYER_NAME = 'Traffic flow';
 const TILE_CAP = 9;
@@ -22,6 +26,22 @@ const MAX_SPAN_DEG = 2;
 const FETCH_TIMEOUT_MS = 9000;
 const CACHE_TTL_MS = 120_000;
 const CACHE_MAX = 40;
+// Same bound the TomTom tile proxy (traffic.js) puts on one flow tile.
+const TILE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+// Construct lazily after the standalone environment has loaded.
+// undefined = not built yet; null = the explicit 0 opt-out; fn = active limiter
+let _trafficFlowRateLimiter;
+
+/** Per-IP throttle (GEV_RATELIMIT_TRAFFIC_FLOW_PER_MIN). On by default; 0 disables. */
+function trafficFlowRateLimiter() {
+  if (_trafficFlowRateLimiter === undefined)
+    _trafficFlowRateLimiter = makeCostRateLimiter(
+      process.env.GEV_RATELIMIT_TRAFFIC_FLOW_PER_MIN,
+      120,
+    );
+  return _trafficFlowRateLimiter;
+}
 
 const cache = new Map(); // key -> { at, payload }
 
@@ -91,12 +111,16 @@ function tilesFor(bbox, zoom) {
 async function fetchTile(z, x, y, signal) {
   const key = process.env.TOMTOM_API_KEY;
   const url = `${UPSTREAM}/${z}/${x}/${y}.pbf?key=${encodeURIComponent(key)}`;
-  const res = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-  });
+  const combined = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  ]);
+  const res = await fetch(url, { signal: combined });
   if (res.status === 404) return null; // 该块无数据（常见于无覆盖区）
   if (!res.ok) throw new Error(`upstream_http_${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = Buffer.from(
+    await readResponseBytesCapped(res, TILE_MAX_RESPONSE_BYTES, combined),
+  );
   return buf.length ? buf : null;
 }
 
@@ -142,6 +166,9 @@ export function trafficFlowProxy() {
       res.end(JSON.stringify(obj));
     };
     if (req.method !== 'GET') return send(405, { error: 'method_not_allowed' });
+    // TomTom tiles are billed per request: refuse cross-site browser
+    // shapes before any cache or upstream work.
+    if (admitSameSite(req, res)) return;
     if (!process.env.TOMTOM_API_KEY)
       return send(503, { error: 'no_key', available: false });
 
@@ -162,6 +189,14 @@ export function trafficFlowProxy() {
         'x-traffic-flow-cache': 'hit',
       });
       return res.end(JSON.stringify(hit.payload));
+    }
+
+    // The throttle guards the billed path only: cache hits above stay free,
+    // a miss spends up to TILE_CAP TomTom requests.
+    const limiter = trafficFlowRateLimiter();
+    if (limiter && !limiter(clientKey(req))) {
+      res.setHeader('Retry-After', '5');
+      return send(429, { error: 'Rate limit exceeded', available: false });
     }
 
     const tiles = tilesFor(bbox, zoom);
