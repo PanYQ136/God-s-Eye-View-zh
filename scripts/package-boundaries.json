@@ -178,7 +178,8 @@
       "build/panel.js",
       "build/vueOptions.js",
       "build/registerVue.js",
-      "build/vueLoader.js"
+      "build/vueLoader.js",
+      "build/qa-probe-prune.js"
     ],
     "external": ["vite-plugin-cesium", "@vitejs/plugin-vue", "vue"]
   },
