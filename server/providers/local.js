@@ -45,6 +45,11 @@ import { cycloneProxy } from './cyclones.js';
 import { windProxy } from './wind.js';
 import { libraryProxy } from './library.js';
 import { layerCountsEndpoint } from './common/layerCounts.js';
+// fork 移植层（2026-12-15 换底座到上游 origin/main 后重挂）：中国大陆数据源三件套。
+// 前端实际调用点：src/gev-cn-weather.js、src/search/cnGeocoder.js、src/gev-cn-health.js。
+import { cnLiveProxy } from './cn-live.js';
+import { miniGeocodeProxy } from './mini-geocode.js';
+import { miniSourcesProxy } from './mini-sources.js';
 
 /**
  * Construct the local provider plugins in their established order.
@@ -108,6 +113,10 @@ function localProviderPlugins({
     newsProxy(),
     inaturalistProxy(),
     acartiaProxy(),
+    // fork 移植层：中国路况/台风、中文地名主通道、数据源健康面板
+    miniGeocodeProxy(),
+    miniSourcesProxy(),
+    cnLiveProxy(),
     layerCountsEndpoint(countReaders),
     keySetupEndpoint(),
   ];
