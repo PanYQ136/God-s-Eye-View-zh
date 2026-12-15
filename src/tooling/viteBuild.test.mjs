@@ -155,7 +155,9 @@ test('build helper does not discover environment values or construct local provi
 test('root config keeps the standalone provider order', () => {
   const config = standaloneConfig({ mode: 'test' }, { nominatimStorageDir });
   const standaloneProviders = config.plugins
-    .slice(5, -8)
+    // fork 移植层：gev-local-proxy 插在 provider 之前一位（第 6 项），
+    // 其余尾部插件数量不变，故只调整切片起点。
+    .slice(6, -8)
     .map((plugin) => plugin.name);
   assert.equal(
     standaloneProviders.filter((name) => name === 'gemini-live-proxy').length,

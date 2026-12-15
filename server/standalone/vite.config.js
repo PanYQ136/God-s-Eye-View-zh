@@ -9,6 +9,7 @@ import { conformanceReferencesPlugin } from './conformance-references.js';
 import { googleTokenUnavailablePlugin } from './google-token-unavailable.js';
 import { standaloneVoiceTools } from './voiceTools.js';
 import { unwatchedRuntimeDirsPlugin } from './unwatched-cache.js';
+import { bootstrapLocalProxy } from './local-proxy.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -41,6 +42,17 @@ export function standaloneConfig(
   const tools = standaloneVoiceTools();
   return createBrowserViteConfig({
     plugins: [
+      // fork 移植层：大陆网络出口。provider 从 Node 侧取数时，OpenSky /
+      // CelesTrak / FIRMS / adsb.lol 等境外主机要经本地代理才通；进程环境变量
+      // 必须在任何 middleware 首次 fetch 之前就位，configResolved 是唯一
+      // 「服务已起、尚未接客」的钩子。没有本地代理时它自己什么都不做。
+      {
+        name: 'gev-local-proxy',
+        apply: 'serve',
+        async configResolved() {
+          await bootstrapLocalProxy();
+        },
+      },
       ...localProviderPlugins({
         realtime: { tools },
         gemini: { tools },
