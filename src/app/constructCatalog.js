@@ -43,6 +43,8 @@ import * as context from '../data/contextStore.js';
 import { overlayHost } from './layers/overlayHost.js';
 import { createApplicationWildlifeSightings } from './layers/wildlifeSightings.js';
 import { createApplicationCables } from './layers/submarineCables.js';
+// fork 移植层：中国四图层（路况 / 台风 / 地震 / 行政区），源指向 /api/cn/*
+import { createApplicationCnLayers } from './cnLayers.js';
 import { createOsmOverlayLayers } from '../data/osmOverlays.js';
 import { createApplicationStreetLevel } from './layers/streetLevel.js';
 import { createInfrastructureLayers } from '../data/infrastructure.js';
@@ -294,6 +296,7 @@ export function createApplicationCatalog({
           displayParams: () => flights.getParams(),
           ...(resolveAsset ? { resolveAsset } : {}),
         }),
+        ...createApplicationCnLayers(),
         createApplicationFirms({
           surface,
           id: 'local-firms',
