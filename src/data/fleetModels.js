@@ -662,6 +662,9 @@ export function loadFleetModelSet({
       bytes,
       loadMs: now() - started,
       totalBytes,
+      // 涂装懒加载要复用同一套资产解析与 fetch（同源前缀、测试替身）。
+      resolveAsset,
+      fetchImpl,
     });
     console.info(
       `[Fleet] ${bytes.size}/${Object.keys(catalog).length} models ` +

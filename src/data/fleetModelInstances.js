@@ -237,7 +237,7 @@ export function createFleetModelLayer({
 
   function admit(id, item, cap, { prewarm = false } = {}) {
     const fleet = fleetModelSet();
-    const gltf = fleet?.bytes?.get(item.spec.model);
+    const gltf = fleet?.bytes?.get(item.spec.bytesKey ?? item.spec.model);
     // A model whose GLB did not load draws nothing: the icon stays.
     if (!gltf) return;
     const current = models.get(id);

@@ -5,6 +5,7 @@ import {
   fleetModelSet,
 } from '../../data/fleetModels.js';
 import { isStationClass } from '../../data/aircraftClass.js';
+import { liveryOverlay } from '../../data/liveryModels.js';
 import { spriteFrameCount, spriteStillFrame } from '../../data/spriteFrames.js';
 import { viewLayout } from '../../data/viewSheet.js';
 
@@ -81,7 +82,9 @@ export function aircraftLayerModelSpec(aircraft, set = fleetModelSet()) {
     });
     cache.set(key, layerSpec);
   }
-  return layerSpec;
+  // 涂装按呼号叠在基模上：基模 spec 仍按 type|category 缓存，涂装只做一次
+  // WeakMap 记忆（字节到了以后下一次调用自动切过去）。
+  return liveryOverlay(set, layerSpec, aircraft?.callsign);
 }
 
 /** @type {WeakMap<object, Map<string, object>>} set -> cache key -> spec */

@@ -43,7 +43,7 @@ export function heroModel(subject, { set = null, own = null } = {}) {
     };
   if (!set) return null;
   const spec = subjectModelSpec(set, subject);
-  const gltf = spec && set.bytes?.get(spec.model);
+  const gltf = spec && set.bytes?.get(spec.bytesKey ?? spec.model);
   return gltf ? { gltf, basePath: spec.url, animation: null } : null;
 }
 

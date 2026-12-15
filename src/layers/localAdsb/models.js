@@ -287,7 +287,7 @@ export function createLocalAdsbModels({
         const spec = specOf(marker);
         if (!spec.url) continue;
         const url = resolveAsset(spec.url);
-        const gltf = fleetModelSet()?.bytes?.get(spec.model);
+        const gltf = fleetModelSet()?.bytes?.get(spec.bytesKey ?? spec.model);
         noteAsset(record, url, spec.bellyM);
         const position = placement(id, marker);
         const parts = partsOf(marker, spec);

@@ -958,7 +958,9 @@ export function createAircraftModels({
    *  loaded up front, if any. */
   const _gltfOf = (spec) =>
     spec.gltf ??
-    (spec.model ? (fleetModelSet()?.bytes?.get(spec.model) ?? null) : null);
+    (spec.model
+      ? (fleetModelSet()?.bytes?.get(spec.bytesKey ?? spec.model) ?? null)
+      : null);
 
   /** What a record draws of its spec: the model's url, bytes and the
    *  animation it loops. */

@@ -273,7 +273,9 @@ test('every model the type map names is in the catalog, and its file is a GLB on
     total += bytes.length;
   }
   // The set ships with the repository and loads up front: keep it small.
-  assert.ok(total < 3 * 1024 * 1024, `fleet GLBs total ${total} bytes`);
+  // 12.2 MB 里约 8.1 MB 是 fork 移植来的 28 个 CSL 机身（航司涂装挂在它们身上），
+  // 上游原生的 125 个模型仍是 2.5 MB 上下；上限按现状留 4 MB 余量。
+  assert.ok(total < 16 * 1024 * 1024, `fleet GLBs total ${total} bytes`);
 });
 
 test('transit bodies mark the share of the route colour they take; other models mark none', () => {
@@ -335,7 +337,7 @@ test('a callsign rule outranks the class model of a type the map lacks', () => {
 
 test('aircraft specs: by type, then class for an unlisted type, then emitter category', () => {
   assert.equal(aircraftModelSpec(set, { typeCode: 'A320' }).model, 'a320');
-  assert.equal(aircraftModelSpec(set, { type: 'b744' }).model, 'b744');
+  assert.equal(aircraftModelSpec(set, { type: 'md11' }).model, 'md11');
   // An unlisted fast jet is still a fast jet, not the generic airliner.
   assert.equal(
     aircraftModelSpec(set, { typeCode: 'FA18', category: 'A3' }).model,
